@@ -1,0 +1,172 @@
+# Second brain
+
+What Breeze Code remembers about this project from earlier chats: facts, decisions and why, open tasks, and what files are for.
+Each memory has an id in [brackets]; "linked" lists the memories it connects to. Breeze Code rewrites this file, so edits here are lost.
+Agents: read this for context. With Breeze's tools, add memories with second_brain_remember instead of editing this file.
+
+## Decisions
+
+- [3c088427094a] Implemented as a single-instance native Win32 system tray application in Rust.
+- [145d92325134] Layouts use a normalized [0.0..1.0] coordinate system with 7 default presets.
+- [b82f21e797e5] Persistent user configuration is stored in %APPDATA%\WinControl\config.json.
+- [b9dee40637eb] Snap picker is invoked via Ctrl+Alt+Z with fallback to Alt+Shift+Z.
+- [dafb8219f168] DWM invisible borders are compensated using DWMWA_EXTENDED_FRAME_BOUNDS.
+- [1baa4b3b2424] Per-monitor DPI awareness is handled via DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+  - linked: [58e3e88e26c1] [src/monitor.rs](file:///D:/WinControl/src/monitor.rs): Multi-monitor enumeration and per-monitor DPI handling.
+- [2ac42bc546bc] The tech stack is Rust.
+  - linked: [139c058c4cc1] Choose tech stack (Rust recommended, vs C# WPF, C++ Win32, Python).
+  - linked: [d0378ee9f395] yes, yes (tech stack: rust, bringing Windows 11 Snap Layouts to Windows 10, WinControl.exe --uninstall), "WinControl10")
+- [ffd6642eec54] The executable must support an uninstall CLI flag: WinControl.exe --uninstall.
+- [281a2ef1217d] Implement directly into native Windows controls without requiring extra keybindings.
+  - linked: [d2a6baac3e3c] i mean i want it to be implement directly to current windows control no need for extra keybind but maybe a command line 
+- [935bba866489] Provide a command-line interface for uninstallation.
+- [4067a4bac4c0] Recommended tech stack is Rust using the windows crate with Direct2D/GDI+ for a lightweight, single-binary background process.
+- [af070cf5d9a9] Recommended UI automation approach is a hybrid WM_NCHITTEST and IUIAutomation worker thread to support Win32, Browsers, Electron, and UWP apps.
+
+## Open tasks
+
+- [f8e60c9706df] Scaffold the Rust project in D:\WinControl.
+  - linked: [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+  - linked: [3e5bba175159] The project is located in D:\WinControl.
+- [19a290e79836] Initialize the Git repository or project files.
+- [5565019895e3] Implement the Windows 11 Snap Layouts functionality for Windows 10.
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [7dcef93c6b98] The project aims to bring Windows 11 Snap Layouts to Windows 10.
+  - linked: [08903e662e56] The user wants a Snap Layouts hover menu (half page, quarter page) similar to Windows 11.
+- [7f3a64c49a3c] Implement the uninstallation routine triggered by the --uninstall flag.
+- [8258d5d0d8a1] Clarify whether the goal is creating a new app in D:\WinControl or managing an existing tool.
+- [7a662e7a5cc3] Clarify tech stack preference, target Windows OS version, and CLI uninstaller specifications.
+- [9d73ce49e879] Clarify specific target features, behaviors, and uninstall scope with the developer.
+- [139c058c4cc1] Choose tech stack (Rust recommended, vs C# WPF, C++ Win32, Python).
+  - linked: [2ac42bc546bc] The tech stack is Rust.
+- [81d0b6ff26d1] Decide v1 feature scope (e.g. global hotkey, quick actions, snap assist, custom layouts).
+- [51989caf8ee1] Confirm app coverage strategy (hybrid NCHITTEST + IUIAutomation vs classic Win32 + hotkey MVP).
+- [bdc9d740b97a] Begin implementation once plan decisions are approved.
+
+## Facts
+
+- [c79cbe5ab611] connect this folder with this github repo https://github.com/Sapfire151/WinControl10.git
+- [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build uninstall command, and make it run as startup app, improve README.md visualization
+  - linked: [b941e6b4ab45] README.md
+  - linked: [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
+- [a7e4232fda05] Crash fix + hover feature
+- [0825f9961cb2] plan me a new feature and analyse current codebase
+- [c2d9178a1aec] WinControl is a native Rust/Win32 Snap Layouts and drag-to-zone window manager for Windows.
+- [f028991e431d] It is built using the windows crate (0.61.3), serde, and serde_json.
+  - linked: [adc0d9e4d682] [Cargo.toml](file:///D:/WinControl/Cargo.toml): Project manifest and dependencies (windows 0.61.3, serde).
+- [f88cfd2800ae] The user provides minimal prompts ("start implementing the Snap Layouts application") expecting end-to-end execution.
+  - linked: [6214304a32f4] start implementing the Snap Layouts application
+- [7f855b9cbecc] Development was verified via cargo test, cargo run with CLI inspection flags, and cargo build --release.
+- [493486ed0e00] Visual rendering uses GDI+ 32-bit ARGB via UpdateLayeredWindow.
+- [9b903de0eada] Window dragging events are captured using SetWinEventHook (EVENT_SYSTEM_MOVESIZESTART/END).
+- [adc0d9e4d682] [Cargo.toml](file:///D:/WinControl/Cargo.toml): Project manifest and dependencies (windows 0.61.3, serde).
+  - linked: [45bda8c90e98] Cargo.toml
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [f028991e431d] It is built using the windows crate (0.61.3), serde, and serde_json.
+- [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
+  - linked: [b941e6b4ab45] README.md
+  - linked: [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build unins
+- [9aae9d969ebd] [src/main.rs](file:///D:/WinControl/src/main.rs): Application entry point and CLI argument dispatch.
+  - linked: [37b3b766d4e5] src/main.rs
+- [c75152b855e2] [src/app.rs](file:///D:/WinControl/src/app.rs): Win32 message loop, hotkeys, drag hooks, and picker orchestration.
+  - linked: [efc09a43e4b5] src/app.rs
+- [60e64bcbd591] [src/layout.rs](file:///D:/WinControl/src/layout.rs): Normalized layout definitions, preset configurations, and hit testing.
+  - linked: [f78b575d4e05] src/layout.rs
+- [e8eb6aa3846e] [src/config.rs](file:///D:/WinControl/src/config.rs): Configuration loading, saving, and hotkey parsing.
+  - linked: [b9e4f6009862] src/config.rs
+- [58e3e88e26c1] [src/monitor.rs](file:///D:/WinControl/src/monitor.rs): Multi-monitor enumeration and per-monitor DPI handling.
+  - linked: [f3ad0cbd1fa5] src/monitor.rs
+  - linked: [1baa4b3b2424] Per-monitor DPI awareness is handled via DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2.
+- [9422600b1746] [src/window_mgr.rs](file:///D:/WinControl/src/window_mgr.rs): Window filtering, snapping calculations, and frame bounds compensation.
+  - linked: [28dc430d4a73] src/window_mgr.rs
+- [d0edfa82c6d6] [src/renderer.rs](file:///D:/WinControl/src/renderer.rs): GDI+ layered window UI rendering for overlays and picker.
+  - linked: [5a651c9e0a61] src/renderer.rs
+- [74a75ee1acc6] [src/tray.rs](file:///D:/WinControl/src/tray.rs): System tray icon generation and context menu management.
+  - linked: [4e4596bfe8fc] src/tray.rs
+- [6214304a32f4] start implementing the Snap Layouts application
+  - linked: [f88cfd2800ae] The user provides minimal prompts ("start implementing the Snap Layouts application") expecting end-to-end execution.
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [5565019895e3] Implement the Windows 11 Snap Layouts functionality for Windows 10.
+- [7dcef93c6b98] The project aims to bring Windows 11 Snap Layouts to Windows 10.
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [2ce70d37b102] The project aims to bring Windows 11 snap layouts (hovering over the maximize button to choose layout zones) to Windows 
+  - linked: [5565019895e3] Implement the Windows 11 Snap Layouts functionality for Windows 10.
+- [728c37c26ee1] The project is named WinControl10 or WinControl.
+  - linked: [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+  - linked: [3e5bba175159] The project is located in D:\WinControl.
+- [3e5bba175159] The project is located in D:\WinControl.
+  - linked: [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+  - linked: [728c37c26ee1] The project is named WinControl10 or WinControl.
+- [d0378ee9f395] yes, yes (tech stack: rust, bringing Windows 11 Snap Layouts to Windows 10, WinControl.exe --uninstall), "WinControl10")
+  - linked: [2ac42bc546bc] The tech stack is Rust.
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [5565019895e3] Implement the Windows 11 Snap Layouts functionality for Windows 10.
+- [d007136249e2] The project directory is D:\WinControl.
+  - linked: [915c52e557c4] The project directory D:\WinControl started empty.
+  - linked: [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+  - linked: [3e5bba175159] The project is located in D:\WinControl.
+- [d0a10fe7a018] The project directory was initially found to be empty.
+  - linked: [915c52e557c4] The project directory D:\WinControl started empty.
+  - linked: [e52d2d33e196] The project folder was initially empty when inspected.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+- [08903e662e56] The user wants a Snap Layouts hover menu (half page, quarter page) similar to Windows 11.
+  - linked: [610fd4b7c5ea] when you hover over the one in windows 11 and it will showup the menu to select if you want it in half page, quarter pag
+  - linked: [a65f1587994d] I want to create extra feature for windows control for windows 10 for example that ui when you hover over the one in win
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+- [8b2559fbb08e] An uninstall command line must completely remove all related files and folders.
+- [610fd4b7c5ea] when you hover over the one in windows 11 and it will showup the menu to select if you want it in half page, quarter page etc. and uninstall command line should remove every related folder and files of it
+  - linked: [a65f1587994d] I want to create extra feature for windows control for windows 10 for example that ui when you hover over the one in win
+  - linked: [08903e662e56] The user wants a Snap Layouts hover menu (half page, quarter page) similar to Windows 11.
+- [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+  - linked: [7dcef93c6b98] The project aims to bring Windows 11 Snap Layouts to Windows 10.
+  - linked: [5565019895e3] Implement the Windows 11 Snap Layouts functionality for Windows 10.
+  - linked: [2ce70d37b102] The project aims to bring Windows 11 snap layouts (hovering over the maximize button to choose layout zones) to Windows 
+- [915c52e557c4] The project directory D:\WinControl started empty.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+  - linked: [d0a10fe7a018] The project directory was initially found to be empty.
+  - linked: [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+- [d2a6baac3e3c] i mean i want it to be implement directly to current windows control no need for extra keybind but maybe a command line for uninstall
+  - linked: [281a2ef1217d] Implement directly into native Windows controls without requiring extra keybindings.
+- [315a25fa53c8] The project is WinControl, located at D:\WinControl.
+  - linked: [3e5bba175159] The project is located in D:\WinControl.
+  - linked: [d007136249e2] The project directory is D:\WinControl.
+  - linked: [728c37c26ee1] The project is named WinControl10 or WinControl.
+- [2ce70d37b102] The project aims to bring Windows 11 snap layouts (hovering over the maximize button to choose layout zones) to Windows 10.
+  - linked: [7dcef93c6b98] The project aims to bring Windows 11 Snap Layouts to Windows 10.
+  - linked: [cb82e2d23366] The project is focused on Windows 10 Snap Layouts.
+- [74284a9c3c5e] Rust (rustc/cargo 1.99.1) and Python 3.11.9 are installed on the user's system; .NET SDK and MSVC cl.exe are not currently installed/in PATH.
+- [e52d2d33e196] The project folder was initially empty when inspected.
+  - linked: [d0a10fe7a018] The project directory was initially found to be empty.
+  - linked: [915c52e557c4] The project directory D:\WinControl started empty.
+- [64564fbbaf45] The developer starts projects by asking for an implementation plan before writing code.
+- [041ef97708d2] C:/Users/Yell0/.gemini/antigravity-cli/brain/006df9ed-bd8a-4b53-a464-9cf3604dedfc/plan.md: Implementation plan detailing architecture, tech stack options, and feature roadmap.
+- [a65f1587994d] I want to create extra feature for windows control for windows 10 for example that ui when you hover over the one in windows 11 and it will showup the menu to select if you want it in half page, quarter page etc. can you help me plan?
+  - linked: [610fd4b7c5ea] when you hover over the one in windows 11 and it will showup the menu to select if you want it in half page, quarter pag
+  - linked: [08903e662e56] The user wants a Snap Layouts hover menu (half page, quarter page) similar to Windows 11.
+
+## Files
+
+- [b941e6b4ab45] README.md
+  - linked: [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
+  - linked: [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build unins
+- [45bda8c90e98] Cargo.toml
+  - linked: [adc0d9e4d682] [Cargo.toml](file:///D:/WinControl/Cargo.toml): Project manifest and dependencies (windows 0.61.3, serde).
+- [37b3b766d4e5] src/main.rs
+  - linked: [9aae9d969ebd] [src/main.rs](file:///D:/WinControl/src/main.rs): Application entry point and CLI argument dispatch.
+- [efc09a43e4b5] src/app.rs
+  - linked: [c75152b855e2] [src/app.rs](file:///D:/WinControl/src/app.rs): Win32 message loop, hotkeys, drag hooks, and picker orchestration.
+- [f78b575d4e05] src/layout.rs
+  - linked: [60e64bcbd591] [src/layout.rs](file:///D:/WinControl/src/layout.rs): Normalized layout definitions, preset configurations, and hit test
+- [b9e4f6009862] src/config.rs
+  - linked: [e8eb6aa3846e] [src/config.rs](file:///D:/WinControl/src/config.rs): Configuration loading, saving, and hotkey parsing.
+- [f3ad0cbd1fa5] src/monitor.rs
+  - linked: [58e3e88e26c1] [src/monitor.rs](file:///D:/WinControl/src/monitor.rs): Multi-monitor enumeration and per-monitor DPI handling.
+- [28dc430d4a73] src/window_mgr.rs
+  - linked: [9422600b1746] [src/window_mgr.rs](file:///D:/WinControl/src/window_mgr.rs): Window filtering, snapping calculations, and frame bounds 
+- [5a651c9e0a61] src/renderer.rs
+  - linked: [d0edfa82c6d6] [src/renderer.rs](file:///D:/WinControl/src/renderer.rs): GDI+ layered window UI rendering for overlays and picker.
+- [4e4596bfe8fc] src/tray.rs
+  - linked: [74a75ee1acc6] [src/tray.rs](file:///D:/WinControl/src/tray.rs): System tray icon generation and context menu management.

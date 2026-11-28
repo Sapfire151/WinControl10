@@ -1,0 +1,1165 @@
+use crate::config::{
+    config_file_path, load_or_create_config, parse_hotkey, save_config, AppConfig,
+};
+use crate::layout::{compute_zone_rects, hit_test_zone, Layout, RectI32};
+use crate::monitor::{monitor_from_point, monitor_from_window, MonitorInfo};
+use crate::renderer::{
+    compute_assist_geometry, compute_picker_geometry, paint_picker, paint_snap_assist,
+    paint_zone_overlay, AssistItemHit, GdiPlusGuard, PickerGeometry,
+};
+use crate::tray::{
+    is_tray_left_click, is_tray_right_click, open_config_in_editor, show_tray_menu, TrayIcon,
+    IDM_EXIT, IDM_LAYOUT_BASE, IDM_OPEN_CONFIG, IDM_OPEN_PICKER, IDM_RELOAD_CONFIG,
+    IDM_TOGGLE_ASSIST, IDM_TOGGLE_DRAG, IDM_TOGGLE_HOVER, IDM_UNDO_SNAP, WM_TRAY_CALLBACK,
+};
+use crate::window_mgr::{
+    enumerate_snappable_windows, get_foreground_snappable_window, get_window_title,
+    is_snappable_window, max_button_under_cursor, restore_window_rect, snap_window_to_rect,
+    WindowEntry,
+};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_MOVESIZEEND,
+    EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_COMMAND, WM_DESTROY,
+    WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const HOTKEY_PICKER: i32 = 1;
+const HOTKEY_UNDO: i32 = 2;
+const HOTKEY_SNAP_LEFT: i32 = 3;
+const HOTKEY_SNAP_RIGHT: i32 = 4;
+
+const TIMER_DRAG_POLL: usize = 101;
+const TIMER_HOVER_POLL: usize = 102;
+const HOVER_OPEN_DELAY: Duration = Duration::from_millis(400);
+const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(300);
+const WA_INACTIVE: u32 = 0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DragRenderKey {
+    hmonitor: isize,
+    hovered_zone: Option<usize>,
+    layout_id: String,
+}
+
+struct DragSession {
+    hwnd: isize,
+    active_overlay: bool,
+    last_render: Option<DragRenderKey>,
+    hovered_zone: Option<usize>,
+    monitor: Option<MonitorInfo>,
+}
+
+struct PickerSession {
+    target_hwnd: isize,
+    target_title: String,
+    monitor: MonitorInfo,
+    geom: PickerGeometry,
+    hovered: Option<(usize, usize)>,
+    /// Opened by hovering a maximize button: not focused, closes when the cursor leaves.
+    hover_mode: bool,
+}
+
+struct AssistSession {
+    monitor: MonitorInfo,
+    layout: Layout,
+    zone_rects: Vec<RectI32>,
+    filled_zones: Vec<usize>,
+    used_hwnds: Vec<isize>,
+    candidates: Vec<WindowEntry>,
+    screen_rect: RectI32,
+    hits: Vec<AssistItemHit>,
+    hovered_idx: Option<usize>,
+}
+
+enum OverlayMode {
+    Closed,
+    Picker(PickerSession),
+    Assist(AssistSession),
+}
+
+struct AppState {
+    config_path: PathBuf,
+    config: AppConfig,
+    hwnd_ctrl: HWND,
+    hwnd_zone: HWND,
+    hwnd_picker: HWND,
+    drag: Option<DragSession>,
+    mode: OverlayMode,
+    undo_stack: Vec<(isize, RectI32)>,
+    /// Window whose maximize button the cursor is resting on, and since when.
+    hover: Option<(isize, Instant)>,
+    /// When the cursor left a hover-opened picker (closes after HOVER_CLOSE_DELAY).
+    hover_left_at: Option<Instant>,
+}
+
+thread_local! {
+    static APP_STATE: RefCell<Option<AppState>> = const { RefCell::new(None) };
+}
+
+/// Returns None on re-entry: ShowWindow/SetForegroundWindow inside a state call send WM_ACTIVATE
+/// synchronously back to our own wndprocs, and a second borrow_mut would panic (= abort in extern fn).
+fn with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    APP_STATE.with(|cell| {
+        let mut borrow = cell.try_borrow_mut().ok()?;
+        borrow.as_mut().map(f)
+    })
+}
+
+fn cursor_pos() -> (i32, i32) {
+    let mut pt = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut pt);
+    }
+    (pt.x, pt.y)
+}
+
+fn is_key_down(vk: u16) -> bool {
+    unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 }
+}
+
+impl AppState {
+    fn hide_zone_overlay(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd_zone, SW_HIDE);
+        }
+    }
+
+    fn close_all_overlays(&mut self) {
+        self.mode = OverlayMode::Closed;
+        self.hide_zone_overlay();
+        unsafe {
+            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
+        }
+    }
+
+    fn show_single_zone_preview(&self, monitor: &MonitorInfo, layout: &Layout, zone_idx: usize) {
+        let _ = paint_zone_overlay(
+            self.hwnd_zone,
+            monitor,
+            layout,
+            self.config.gap_px,
+            self.config.outer_margin_px,
+            Some(zone_idx),
+            false,
+        );
+        unsafe {
+            let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
+        }
+    }
+
+    fn snap_and_record(&mut self, hwnd: isize, target_rect: RectI32, activate: bool) -> bool {
+        match snap_window_to_rect(hwnd, target_rect, activate) {
+            Ok(prev) => {
+                self.undo_stack.push((hwnd, prev));
+                if self.undo_stack.len() > 32 {
+                    self.undo_stack.remove(0);
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn undo_last_snap(&mut self) {
+        while let Some((hwnd, prev)) = self.undo_stack.pop() {
+            if restore_window_rect(hwnd, prev).is_ok() {
+                break;
+            }
+        }
+    }
+
+    fn quick_snap_half(&mut self, left_side: bool) {
+        let Some(hwnd) = get_foreground_snappable_window() else {
+            return;
+        };
+        let Some(monitor) = monitor_from_window(hwnd) else {
+            return;
+        };
+        let split = Layout {
+            id: "quick-split".to_string(),
+            name: "Quick Split".to_string(),
+            description: String::new(),
+            zones: vec![
+                crate::layout::NormZone::new(0.0, 0.0, 0.5, 1.0),
+                crate::layout::NormZone::new(0.5, 0.0, 0.5, 1.0),
+            ],
+        };
+        let rects = compute_zone_rects(
+            monitor.work_area,
+            &split,
+            monitor.scale_px(self.config.outer_margin_px),
+            monitor.scale_px(self.config.gap_px),
+        );
+        let idx = if left_side { 0 } else { 1 };
+        if let Some(rect) = rects.get(idx) {
+            self.snap_and_record(hwnd, *rect, true);
+        }
+    }
+
+    fn open_picker(&mut self) {
+        let target_hwnd = get_foreground_snappable_window().or_else(|| {
+            enumerate_snappable_windows()
+                .into_iter()
+                .map(|w| w.hwnd)
+                .next()
+        });
+        if let Some(target_hwnd) = target_hwnd {
+            self.open_picker_for(target_hwnd, None);
+        }
+    }
+
+    /// `hover_anchor` = cursor position on a maximize button: anchors the panel there and
+    /// opens it without focus (a timer can't take foreground anyway due to the foreground lock).
+    fn open_picker_for(&mut self, target_hwnd: isize, hover_anchor: Option<(i32, i32)>) {
+        let (cx, cy) = cursor_pos();
+        let Some(monitor) =
+            monitor_from_window(target_hwnd).or_else(|| monitor_from_point(cx, cy))
+        else {
+            return;
+        };
+
+        let hover_mode = hover_anchor.is_some();
+        let target_title = get_window_title(target_hwnd);
+        let geom = compute_picker_geometry(&monitor, &self.config.layouts, hover_anchor);
+        // Hover flyout starts with nothing selected so no full-screen preview flashes up.
+        let hovered = if hover_mode {
+            None
+        } else {
+            geom.zone_hits.first().map(|h| (h.layout_idx, h.zone_idx))
+        };
+
+        if let Some((li, zi)) = hovered {
+            if let Some(layout) = self.config.layouts.get(li) {
+                self.show_single_zone_preview(&monitor, layout, zi);
+            }
+        }
+
+        let _ = paint_picker(
+            self.hwnd_picker,
+            &monitor,
+            &self.config.layouts,
+            &target_title,
+            hovered,
+            &geom,
+        );
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd_picker,
+                Some(HWND_TOPMOST),
+                geom.screen_rect.left,
+                geom.screen_rect.top,
+                geom.screen_rect.width(),
+                geom.screen_rect.height(),
+                if hover_mode {
+                    SWP_SHOWWINDOW | SWP_NOACTIVATE
+                } else {
+                    SWP_SHOWWINDOW
+                },
+            );
+            if !hover_mode {
+                let _ = SetForegroundWindow(self.hwnd_picker);
+            }
+        }
+
+        self.hover = None;
+        self.hover_left_at = None;
+        self.mode = OverlayMode::Picker(PickerSession {
+            target_hwnd,
+            target_title,
+            monitor,
+            geom,
+            hovered,
+            hover_mode,
+        });
+    }
+
+    /// Whether this tick needs a maximize-button hit test (done by the caller, outside the borrow).
+    fn hover_needs_hit_test(&self) -> bool {
+        self.config.hover_maximize_enabled
+            && self.drag.is_none()
+            && !is_key_down(VK_LBUTTON.0)
+            && match &self.mode {
+                OverlayMode::Closed => true,
+                OverlayMode::Picker(s) => s.hover_mode,
+                OverlayMode::Assist(_) => false,
+            }
+    }
+
+    fn on_hover_poll(&mut self, cx: i32, cy: i32, hit: Option<isize>) {
+        let now = Instant::now();
+        let over_hover_picker = match &self.mode {
+            OverlayMode::Closed => None,
+            OverlayMode::Picker(s) if s.hover_mode => {
+                Some(s.geom.screen_rect.contains(cx, cy) || hit == Some(s.target_hwnd))
+            }
+            _ => {
+                self.hover = None;
+                return;
+            }
+        };
+
+        if let Some(over) = over_hover_picker {
+            if over {
+                self.hover_left_at = None;
+            } else if now.duration_since(*self.hover_left_at.get_or_insert(now)) >= HOVER_CLOSE_DELAY
+            {
+                self.close_all_overlays();
+            }
+            return;
+        }
+
+        match (hit, self.hover) {
+            (Some(h), Some((prev, since))) if h == prev => {
+                if now.duration_since(since) >= HOVER_OPEN_DELAY {
+                    self.open_picker_for(h, Some((cx, cy)));
+                }
+            }
+            _ => self.hover = hit.map(|h| (h, now)),
+        }
+    }
+
+    fn commit_picker_selection(&mut self, layout_idx: usize, zone_idx: usize) {
+        let OverlayMode::Picker(session) = std::mem::replace(&mut self.mode, OverlayMode::Closed)
+        else {
+            return;
+        };
+
+        let Some(layout) = self.config.layouts.get(layout_idx).cloned() else {
+            self.close_all_overlays();
+            return;
+        };
+        let monitor = session.monitor.clone();
+        let zone_rects = compute_zone_rects(
+            monitor.work_area,
+            &layout,
+            monitor.scale_px(self.config.outer_margin_px),
+            monitor.scale_px(self.config.gap_px),
+        );
+        let Some(target_rect) = zone_rects.get(zone_idx).copied() else {
+            self.close_all_overlays();
+            return;
+        };
+
+        self.hide_zone_overlay();
+        unsafe {
+            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
+        }
+        self.snap_and_record(session.target_hwnd, target_rect, true);
+
+        if self.config.snap_assist_enabled && layout.zones.len() > 1 {
+            let filled = vec![zone_idx];
+            let used = vec![session.target_hwnd];
+            self.open_snap_assist(monitor, layout, zone_rects, filled, used);
+        }
+    }
+
+    fn open_snap_assist(
+        &mut self,
+        monitor: MonitorInfo,
+        layout: Layout,
+        zone_rects: Vec<RectI32>,
+        filled_zones: Vec<usize>,
+        used_hwnds: Vec<isize>,
+    ) {
+        let next_zone_idx = (0..zone_rects.len()).find(|i| !filled_zones.contains(i));
+        let Some(next_idx) = next_zone_idx else {
+            self.close_all_overlays();
+            return;
+        };
+
+        let candidates: Vec<WindowEntry> = enumerate_snappable_windows()
+            .into_iter()
+            .filter(|w| !used_hwnds.contains(&w.hwnd))
+            .take(6)
+            .collect();
+
+        if candidates.is_empty() {
+            self.close_all_overlays();
+            return;
+        }
+
+        let target_zone = zone_rects[next_idx];
+        let (screen_rect, hits) = compute_assist_geometry(&monitor, target_zone, &candidates);
+        let remaining = zone_rects.len().saturating_sub(filled_zones.len());
+
+        self.show_single_zone_preview(&monitor, &layout, next_idx);
+        let _ = paint_snap_assist(
+            self.hwnd_picker,
+            &monitor,
+            screen_rect,
+            &candidates,
+            &hits,
+            Some(0),
+            remaining,
+        );
+
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd_picker,
+                Some(HWND_TOPMOST),
+                screen_rect.left,
+                screen_rect.top,
+                screen_rect.width(),
+                screen_rect.height(),
+                SWP_SHOWWINDOW,
+            );
+            let _ = SetForegroundWindow(self.hwnd_picker);
+        }
+
+        self.mode = OverlayMode::Assist(AssistSession {
+            monitor,
+            layout,
+            zone_rects,
+            filled_zones,
+            used_hwnds,
+            candidates,
+            screen_rect,
+            hits,
+            hovered_idx: Some(0),
+        });
+    }
+
+    fn commit_assist_selection(&mut self, item_idx: usize) {
+        let OverlayMode::Assist(mut session) =
+            std::mem::replace(&mut self.mode, OverlayMode::Closed)
+        else {
+            return;
+        };
+
+        let Some(win) = session.candidates.get(item_idx).cloned() else {
+            self.close_all_overlays();
+            return;
+        };
+        let Some(next_idx) =
+            (0..session.zone_rects.len()).find(|i| !session.filled_zones.contains(i))
+        else {
+            self.close_all_overlays();
+            return;
+        };
+
+        let rect = session.zone_rects[next_idx];
+        self.hide_zone_overlay();
+        unsafe {
+            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
+        }
+        self.snap_and_record(win.hwnd, rect, true);
+
+        session.filled_zones.push(next_idx);
+        session.used_hwnds.push(win.hwnd);
+        self.open_snap_assist(
+            session.monitor,
+            session.layout,
+            session.zone_rects,
+            session.filled_zones,
+            session.used_hwnds,
+        );
+    }
+
+    fn handle_picker_mouse_move(&mut self, local_x: i32, local_y: i32) {
+        match &mut self.mode {
+            OverlayMode::Picker(session) => {
+                let next = session
+                    .geom
+                    .zone_hits
+                    .iter()
+                    .find(|h| h.local_rect.contains(local_x, local_y))
+                    .map(|h| (h.layout_idx, h.zone_idx));
+                if next != session.hovered {
+                    session.hovered = next;
+                    let _ = paint_picker(
+                        self.hwnd_picker,
+                        &session.monitor,
+                        &self.config.layouts,
+                        &session.target_title,
+                        session.hovered,
+                        &session.geom,
+                    );
+                    if let Some((li, zi)) = session.hovered {
+                        if let Some(layout) = self.config.layouts.get(li) {
+                            let _ = paint_zone_overlay(
+                                self.hwnd_zone,
+                                &session.monitor,
+                                layout,
+                                self.config.gap_px,
+                                self.config.outer_margin_px,
+                                Some(zi),
+                                false,
+                            );
+                            unsafe {
+                                let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
+                            }
+                        }
+                    } else {
+                        self.hide_zone_overlay();
+                    }
+                }
+            }
+            OverlayMode::Assist(session) => {
+                let next = session
+                    .hits
+                    .iter()
+                    .position(|h| h.local_rect.contains(local_x, local_y));
+                if next != session.hovered_idx {
+                    session.hovered_idx = next;
+                    let remaining = session
+                        .zone_rects
+                        .len()
+                        .saturating_sub(session.filled_zones.len());
+                    let _ = paint_snap_assist(
+                        self.hwnd_picker,
+                        &session.monitor,
+                        session.screen_rect,
+                        &session.candidates,
+                        &session.hits,
+                        session.hovered_idx,
+                        remaining,
+                    );
+                }
+            }
+            OverlayMode::Closed => {}
+        }
+    }
+
+    fn handle_picker_click(&mut self, local_x: i32, local_y: i32) {
+        let action = match &self.mode {
+            OverlayMode::Picker(session) => session
+                .geom
+                .zone_hits
+                .iter()
+                .find(|h| h.local_rect.contains(local_x, local_y))
+                .map(|h| (0usize, h.layout_idx, h.zone_idx)),
+            OverlayMode::Assist(session) => session
+                .hits
+                .iter()
+                .position(|h| h.local_rect.contains(local_x, local_y))
+                .map(|idx| (1usize, idx, 0usize)),
+            OverlayMode::Closed => None,
+        };
+        if let Some((kind, a, b)) = action {
+            if kind == 0 {
+                self.commit_picker_selection(a, b);
+            } else {
+                self.commit_assist_selection(a);
+            }
+        }
+    }
+
+    fn handle_picker_keydown(&mut self, vk: u16) {
+        if vk == VK_ESCAPE.0 {
+            self.close_all_overlays();
+            return;
+        }
+
+        match &mut self.mode {
+            OverlayMode::Picker(session) => {
+                let n_hits = session.geom.zone_hits.len();
+                if n_hits == 0 {
+                    return;
+                }
+                if vk == VK_RETURN.0 {
+                    if let Some((li, zi)) = session.hovered {
+                        self.commit_picker_selection(li, zi);
+                    }
+                    return;
+                }
+                // Number keys 1-9 select layout index directly
+                if (b'1' as u16..=b'9' as u16).contains(&vk) {
+                    let target_layout = (vk - b'1' as u16) as usize;
+                    if target_layout < self.config.layouts.len() {
+                        session.hovered = Some((target_layout, 0));
+                        let _ = paint_picker(
+                            self.hwnd_picker,
+                            &session.monitor,
+                            &self.config.layouts,
+                            &session.target_title,
+                            session.hovered,
+                            &session.geom,
+                        );
+                        if let Some(layout) = self.config.layouts.get(target_layout) {
+                            let _ = paint_zone_overlay(
+                                self.hwnd_zone,
+                                &session.monitor,
+                                layout,
+                                self.config.gap_px,
+                                self.config.outer_margin_px,
+                                Some(0),
+                                false,
+                            );
+                            unsafe {
+                                let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
+                            }
+                        }
+                    }
+                    return;
+                }
+
+                let cur_pos = session
+                    .hovered
+                    .and_then(|(li, zi)| {
+                        session
+                            .geom
+                            .zone_hits
+                            .iter()
+                            .position(|h| h.layout_idx == li && h.zone_idx == zi)
+                    })
+                    .unwrap_or(0);
+
+                let next_pos = if vk == VK_RIGHT.0 || vk == VK_DOWN.0 {
+                    (cur_pos + 1) % n_hits
+                } else if vk == VK_LEFT.0 || vk == VK_UP.0 {
+                    (cur_pos + n_hits - 1) % n_hits
+                } else {
+                    return;
+                };
+
+                let next_hit = &session.geom.zone_hits[next_pos];
+                session.hovered = Some((next_hit.layout_idx, next_hit.zone_idx));
+                let _ = paint_picker(
+                    self.hwnd_picker,
+                    &session.monitor,
+                    &self.config.layouts,
+                    &session.target_title,
+                    session.hovered,
+                    &session.geom,
+                );
+                if let Some(layout) = self.config.layouts.get(next_hit.layout_idx) {
+                    let _ = paint_zone_overlay(
+                        self.hwnd_zone,
+                        &session.monitor,
+                        layout,
+                        self.config.gap_px,
+                        self.config.outer_margin_px,
+                        Some(next_hit.zone_idx),
+                        false,
+                    );
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
+                    }
+                }
+            }
+            OverlayMode::Assist(session) => {
+                let n = session.hits.len();
+                if n == 0 {
+                    return;
+                }
+                if vk == VK_RETURN.0 {
+                    if let Some(idx) = session.hovered_idx {
+                        self.commit_assist_selection(idx);
+                    }
+                    return;
+                }
+                if (b'1' as u16..=b'6' as u16).contains(&vk) {
+                    let idx = (vk - b'1' as u16) as usize;
+                    if idx < n {
+                        self.commit_assist_selection(idx);
+                    }
+                    return;
+                }
+                let cur = session.hovered_idx.unwrap_or(0);
+                let next = if vk == VK_DOWN.0 || vk == VK_RIGHT.0 {
+                    (cur + 1) % n
+                } else if vk == VK_UP.0 || vk == VK_LEFT.0 {
+                    (cur + n - 1) % n
+                } else {
+                    return;
+                };
+                session.hovered_idx = Some(next);
+                let remaining = session
+                    .zone_rects
+                    .len()
+                    .saturating_sub(session.filled_zones.len());
+                let _ = paint_snap_assist(
+                    self.hwnd_picker,
+                    &session.monitor,
+                    session.screen_rect,
+                    &session.candidates,
+                    &session.hits,
+                    session.hovered_idx,
+                    remaining,
+                );
+            }
+            OverlayMode::Closed => {}
+        }
+    }
+
+    fn on_drag_start(&mut self, hwnd_val: isize) {
+        if !self.config.drag_snap_enabled || !is_snappable_window(hwnd_val) {
+            return;
+        }
+        self.drag = Some(DragSession {
+            hwnd: hwnd_val,
+            active_overlay: false,
+            last_render: None,
+            hovered_zone: None,
+            monitor: None,
+        });
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd_ctrl), TIMER_DRAG_POLL, 16, None);
+        }
+    }
+
+    fn on_drag_poll(&mut self) {
+        if self.drag.is_none() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd_ctrl), TIMER_DRAG_POLL);
+            }
+            return;
+        }
+
+        // Safety fallback if MOVESIZEEND wasn't delivered
+        if !is_key_down(VK_LBUTTON.0) {
+            self.on_drag_end();
+            return;
+        }
+
+        let shift_ok = !self.config.drag_snap_require_shift || is_key_down(VK_SHIFT.0);
+        let Some(layout) = self.config.active_drag_layout().cloned() else {
+            return;
+        };
+
+        if !shift_ok {
+            if let Some(drag) = self.drag.as_mut() {
+                if drag.active_overlay {
+                    drag.active_overlay = false;
+                    drag.hovered_zone = None;
+                    drag.last_render = None;
+                    self.hide_zone_overlay();
+                }
+            }
+            return;
+        }
+
+        let (cx, cy) = cursor_pos();
+        let Some(monitor) = monitor_from_point(cx, cy) else {
+            return;
+        };
+        let zones = compute_zone_rects(
+            monitor.work_area,
+            &layout,
+            monitor.scale_px(self.config.outer_margin_px),
+            monitor.scale_px(self.config.gap_px),
+        );
+        let hovered = hit_test_zone(&zones, cx, cy, monitor.scale_px(self.config.gap_px));
+
+        let key = DragRenderKey {
+            hmonitor: monitor.hmonitor,
+            hovered_zone: hovered,
+            layout_id: layout.id.clone(),
+        };
+
+        let needs_paint = self
+            .drag
+            .as_ref()
+            .map_or(false, |d| d.last_render.as_ref() != Some(&key));
+
+        if needs_paint {
+            let _ = paint_zone_overlay(
+                self.hwnd_zone,
+                &monitor,
+                &layout,
+                self.config.gap_px,
+                self.config.outer_margin_px,
+                hovered,
+                true,
+            );
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd_zone,
+                    Some(HWND_TOPMOST),
+                    monitor.work_area.left,
+                    monitor.work_area.top,
+                    monitor.work_area.width(),
+                    monitor.work_area.height(),
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+
+        if let Some(drag) = self.drag.as_mut() {
+            drag.active_overlay = true;
+            drag.hovered_zone = hovered;
+            drag.monitor = Some(monitor);
+            drag.last_render = Some(key);
+        }
+    }
+
+    fn on_drag_end(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd_ctrl), TIMER_DRAG_POLL);
+        }
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if drag.active_overlay {
+            self.hide_zone_overlay();
+            if let (Some(zone_idx), Some(monitor)) = (drag.hovered_zone, drag.monitor) {
+                if let Some(layout) = self.config.active_drag_layout().cloned() {
+                    let zones = compute_zone_rects(
+                        monitor.work_area,
+                        &layout,
+                        monitor.scale_px(self.config.outer_margin_px),
+                        monitor.scale_px(self.config.gap_px),
+                    );
+                    if let Some(rect) = zones.get(zone_idx).copied() {
+                        self.snap_and_record(drag.hwnd, rect, false);
+                    }
+                }
+            }
+        }
+    }
+
+    fn reload_config(&mut self) {
+        self.config = load_or_create_config(&self.config_path);
+        unsafe {
+            let _ = UnregisterHotKey(Some(self.hwnd_ctrl), HOTKEY_PICKER);
+        }
+        register_picker_hotkey(self.hwnd_ctrl, &self.config.hotkey);
+    }
+
+    fn save_current_config(&self) {
+        let _ = save_config(&self.config_path, &self.config);
+    }
+}
+
+fn register_picker_hotkey(hwnd: HWND, spec: &str) {
+    let (mods, vk) = parse_hotkey(spec).unwrap_or((MOD_CONTROL.0 | MOD_ALT.0, b'Z' as u32));
+    unsafe {
+        let ok = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_PICKER,
+            HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT.0),
+            vk,
+        );
+        if ok.is_err() {
+            // Fallback to Alt+Shift+Z if primary hotkey is occupied
+            let _ = RegisterHotKey(
+                Some(hwnd),
+                HOTKEY_PICKER,
+                HOT_KEY_MODIFIERS(MOD_ALT.0 | 0x4 | MOD_NOREPEAT.0),
+                b'Z' as u32,
+            );
+        }
+    }
+}
+
+unsafe extern "system" fn win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != 0 || hwnd.0.is_null() {
+        return;
+    }
+    let hwnd_val = hwnd.0 as isize;
+    with_state(|st| match event {
+        EVENT_SYSTEM_MOVESIZESTART => st.on_drag_start(hwnd_val),
+        EVENT_SYSTEM_MOVESIZEEND => st.on_drag_end(),
+        _ => {}
+    });
+}
+
+unsafe extern "system" fn ctrl_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_HOTKEY => {
+            let id = wparam.0 as i32;
+            with_state(|st| match id {
+                HOTKEY_PICKER => {
+                    if matches!(st.mode, OverlayMode::Closed) {
+                        st.open_picker();
+                    } else {
+                        st.close_all_overlays();
+                    }
+                }
+                HOTKEY_UNDO => st.undo_last_snap(),
+                HOTKEY_SNAP_LEFT => st.quick_snap_half(true),
+                HOTKEY_SNAP_RIGHT => st.quick_snap_half(false),
+                _ => {}
+            });
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_DRAG_POLL {
+                with_state(|st| st.on_drag_poll());
+            } else if wparam.0 == TIMER_HOVER_POLL {
+                let (cx, cy) = cursor_pos();
+                // Hit-test outside the state borrow: SendMessageTimeout dispatches incoming sent
+                // messages (e.g. win-event callbacks) that would otherwise be dropped on re-entry.
+                let needed = with_state(|st| st.hover_needs_hit_test()).unwrap_or(false);
+                let hit = if needed { max_button_under_cursor(cx, cy) } else { None };
+                if cy > 150 && cy < 260 { eprintln!("DBG poll ({cx},{cy}) needed={needed} hit={hit:?}"); }
+                with_state(|st| st.on_hover_poll(cx, cy, hit));
+            }
+            LRESULT(0)
+        }
+        WM_TRAY_CALLBACK => {
+            if is_tray_left_click(lparam.0) {
+                with_state(|st| st.open_picker());
+            } else if is_tray_right_click(lparam.0) {
+                with_state(|st| show_tray_menu(hwnd, &st.config, !st.undo_stack.is_empty()));
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let cmd = wparam.0 & 0xFFFF;
+            with_state(|st| match cmd {
+                IDM_OPEN_PICKER => st.open_picker(),
+                IDM_UNDO_SNAP => st.undo_last_snap(),
+                IDM_TOGGLE_DRAG => {
+                    st.config.drag_snap_enabled = !st.config.drag_snap_enabled;
+                    st.save_current_config();
+                }
+                IDM_TOGGLE_HOVER => {
+                    st.config.hover_maximize_enabled = !st.config.hover_maximize_enabled;
+                    st.save_current_config();
+                }
+                IDM_TOGGLE_ASSIST => {
+                    st.config.snap_assist_enabled = !st.config.snap_assist_enabled;
+                    st.save_current_config();
+                }
+                IDM_OPEN_CONFIG => open_config_in_editor(&st.config_path),
+                IDM_RELOAD_CONFIG => st.reload_config(),
+                IDM_EXIT => {
+                    PostQuitMessage(0);
+                }
+                id if id >= IDM_LAYOUT_BASE => {
+                    let idx = id - IDM_LAYOUT_BASE;
+                    if let Some(layout) = st.config.layouts.get(idx) {
+                        st.config.drag_snap_layout_id = layout.id.clone();
+                        st.save_current_config();
+                    }
+                }
+                _ => {}
+            });
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn picker_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg != WM_MOUSEMOVE && msg != 0x84 && msg != 0x20 { eprintln!("DBG picker msg 0x{msg:x} borrowed={}", APP_STATE.with(|c| c.try_borrow_mut().is_err())); }
+    match msg {
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            with_state(|st| st.handle_picker_mouse_move(x, y));
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            with_state(|st| st.handle_picker_click(x, y));
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            with_state(|st| st.handle_picker_keydown(wparam.0 as u16));
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 as u32 & 0xFFFF) == WA_INACTIVE {
+                // No-op when re-entered from our own Show/SetForeground calls (with_state -> None).
+                with_state(|st| st.close_all_overlays());
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn zone_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+pub fn run_application() -> Result<(), String> {
+    let _gdiplus = GdiPlusGuard::init()?;
+
+    unsafe {
+        let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+
+        let ctrl_cls = WNDCLASSW {
+            lpfnWndProc: Some(ctrl_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("WinControlCtrl"),
+            ..Default::default()
+        };
+        RegisterClassW(&ctrl_cls);
+
+        let zone_cls = WNDCLASSW {
+            lpfnWndProc: Some(zone_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("WinControlZoneOverlay"),
+            ..Default::default()
+        };
+        RegisterClassW(&zone_cls);
+
+        let picker_cls = WNDCLASSW {
+            lpfnWndProc: Some(picker_wnd_proc),
+            hInstance: hinst.into(),
+            lpszClassName: w!("WinControlPicker"),
+            ..Default::default()
+        };
+        RegisterClassW(&picker_cls);
+
+        let hwnd_ctrl = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("WinControlCtrl"),
+            w!("WinControl"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW ctrl failed: {e}"))?;
+
+        let hwnd_zone = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("WinControlZoneOverlay"),
+            w!("WinControl Zones"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            100,
+            100,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW zone failed: {e}"))?;
+
+        let hwnd_picker = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("WinControlPicker"),
+            w!("WinControl Snap Layouts"),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            100,
+            100,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .map_err(|e| format!("CreateWindowExW picker failed: {e}"))?;
+
+        let config_path = config_file_path();
+        let config = load_or_create_config(&config_path);
+
+        register_picker_hotkey(hwnd_ctrl, &config.hotkey);
+        let _ = RegisterHotKey(
+            Some(hwnd_ctrl),
+            HOTKEY_UNDO,
+            HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0),
+            b'U' as u32,
+        );
+        let _ = RegisterHotKey(
+            Some(hwnd_ctrl),
+            HOTKEY_SNAP_LEFT,
+            HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0),
+            VK_LEFT.0 as u32,
+        );
+        let _ = RegisterHotKey(
+            Some(hwnd_ctrl),
+            HOTKEY_SNAP_RIGHT,
+            HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0),
+            VK_RIGHT.0 as u32,
+        );
+
+        let _tray = TrayIcon::create(hwnd_ctrl)?;
+
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZESTART,
+            EVENT_SYSTEM_MOVESIZEEND,
+            None,
+            Some(win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+
+        APP_STATE.with(|cell| {
+            *cell.borrow_mut() = Some(AppState {
+                config_path,
+                config,
+                hwnd_ctrl,
+                hwnd_zone,
+                hwnd_picker,
+                drag: None,
+                mode: OverlayMode::Closed,
+                undo_stack: Vec::new(),
+                hover: None,
+                hover_left_at: None,
+            });
+        });
+        let _ = SetTimer(Some(hwnd_ctrl), TIMER_HOVER_POLL, 50, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        if !hook.0.is_null() {
+            let _ = UnhookWinEvent(hook);
+        }
+        let _ = UnregisterHotKey(Some(hwnd_ctrl), HOTKEY_PICKER);
+        let _ = UnregisterHotKey(Some(hwnd_ctrl), HOTKEY_UNDO);
+        let _ = UnregisterHotKey(Some(hwnd_ctrl), HOTKEY_SNAP_LEFT);
+        let _ = UnregisterHotKey(Some(hwnd_ctrl), HOTKEY_SNAP_RIGHT);
+
+        APP_STATE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+        let _ = DestroyWindow(hwnd_picker);
+        let _ = DestroyWindow(hwnd_zone);
+        let _ = DestroyWindow(hwnd_ctrl);
+        let _ = PCWSTR::null();
+    }
+
+    Ok(())
+}

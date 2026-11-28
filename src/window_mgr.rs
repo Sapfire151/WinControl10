@@ -1,0 +1,278 @@
+use crate::layout::RectI32;
+use std::mem::size_of;
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HTMAXBUTTON, HWND_TOP,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WM_NCHITTEST, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+
+#[derive(Debug, Clone)]
+pub struct WindowEntry {
+    pub hwnd: isize,
+    pub title: String,
+}
+
+const IGNORED_CLASSES: &[&str] = &[
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "TopLevelWindowForOverflowXamlIsland",
+];
+
+fn hwnd_from_isize(val: isize) -> HWND {
+    HWND(val as *mut core::ffi::c_void)
+}
+
+pub fn get_window_title(hwnd_val: isize) -> String {
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_val);
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied.max(0) as usize])
+    }
+}
+
+pub fn get_window_class(hwnd_val: isize) -> String {
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_val);
+        let mut buf = [0u16; 256];
+        let copied = GetClassNameW(hwnd, &mut buf);
+        String::from_utf16_lossy(&buf[..copied.max(0) as usize])
+    }
+}
+
+pub fn is_window_cloaked(hwnd: HWND) -> bool {
+    unsafe {
+        let mut cloaked: u32 = 0;
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut core::ffi::c_void,
+            size_of::<u32>() as u32,
+        );
+        hr.is_ok() && cloaked != 0
+    }
+}
+
+pub fn is_snappable_window(hwnd_val: isize) -> bool {
+    if hwnd_val == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_val);
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let own_pid = GetCurrentProcessId();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == own_pid {
+            return false;
+        }
+
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        if (style & WS_CHILD.0) != 0 {
+            return false;
+        }
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0 {
+            return false;
+        }
+
+        if is_window_cloaked(hwnd) {
+            return false;
+        }
+
+        let title = get_window_title(hwnd_val);
+        if title.trim().is_empty() {
+            return false;
+        }
+
+        let class_name = get_window_class(hwnd_val);
+        if IGNORED_CLASSES.iter().any(|&c| c == class_name) {
+            return false;
+        }
+
+        let mut rc = RECT::default();
+        if GetWindowRect(hwnd, &mut rc).is_err() {
+            return false;
+        }
+        if (rc.right - rc.left) < 40 || (rc.bottom - rc.top) < 40 {
+            return false;
+        }
+
+        true
+    }
+}
+
+/// Returns the snappable top-level window whose maximize button is under (x, y).
+/// Uses WM_NCHITTEST == HTMAXBUTTON, the same signal Windows 11 Snap Layouts relies on, so apps
+/// with custom title bars that support Win11 snap (Chrome, Edge, VS Code...) are covered too.
+pub fn max_button_under_cursor(x: i32, y: i32) -> Option<isize> {
+    unsafe {
+        let under = WindowFromPoint(POINT { x, y });
+        if under.0.is_null() {
+            return None;
+        }
+        let root = GetAncestor(under, GA_ROOT);
+        if root.0.is_null() {
+            return None;
+        }
+        // MAKELPARAM(x, y): receivers read signed 16-bit halves, so negative coords survive.
+        let lparam = LPARAM((((y as u16 as u32) << 16) | (x as u16 as u32)) as isize);
+        let mut result = 0usize;
+        // Timeout + ABORTIFHUNG: a hung app under the cursor must not freeze our message loop.
+        let ok = SendMessageTimeoutW(
+            root,
+            WM_NCHITTEST,
+            WPARAM(0),
+            lparam,
+            SMTO_ABORTIFHUNG,
+            50,
+            Some(&mut result),
+        );
+        let val = root.0 as isize;
+        if y > 150 && y < 260 { eprintln!("DBG under={:?} root={:?} ok={} result={} snappable={}", under.0, root.0, ok.0, result, is_snappable_window(val)); }
+        if ok.0 == 0 || result as u32 != HTMAXBUTTON {
+            return None;
+        }
+        is_snappable_window(val).then_some(val)
+    }
+}
+
+pub fn get_foreground_snappable_window() -> Option<isize> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let val = hwnd.0 as isize;
+        if is_snappable_window(val) {
+            Some(val)
+        } else {
+            None
+        }
+    }
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<WindowEntry>);
+    let val = hwnd.0 as isize;
+    if is_snappable_window(val) && !IsIconic(hwnd).as_bool() {
+        list.push(WindowEntry {
+            hwnd: val,
+            title: get_window_title(val),
+        });
+    }
+    BOOL(1)
+}
+
+pub fn enumerate_snappable_windows() -> Vec<WindowEntry> {
+    let mut windows = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut windows as *mut Vec<WindowEntry> as isize),
+        );
+    }
+    windows
+}
+
+/// Computes the invisible DWM frame margins (shadow/resize borders) for `hwnd`.
+fn get_invisible_borders(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut win_rect = RECT::default();
+        let mut frame_rect = RECT::default();
+        if GetWindowRect(hwnd, &mut win_rect).is_err() {
+            return (0, 0, 0, 0);
+        }
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut frame_rect as *mut RECT as *mut core::ffi::c_void,
+            size_of::<RECT>() as u32,
+        );
+        if hr.is_err() {
+            return (0, 0, 0, 0);
+        }
+        (
+            (frame_rect.left - win_rect.left).max(0),
+            (frame_rect.top - win_rect.top).max(0),
+            (win_rect.right - frame_rect.right).max(0),
+            (win_rect.bottom - frame_rect.bottom).max(0),
+        )
+    }
+}
+
+/// Snaps `hwnd_val` so its visible DWM frame aligns with `target`.
+/// Returns the window's previous `GetWindowRect` for Undo support.
+pub fn snap_window_to_rect(hwnd_val: isize, target: RectI32, activate: bool) -> Result<RectI32, String> {
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_val);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Err("Target window no longer exists".to_string());
+        }
+
+        let mut prev = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut prev);
+        let prev_rect = RectI32::new(prev.left, prev.top, prev.right, prev.bottom);
+
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+
+        let (bl, bt, br, bb) = get_invisible_borders(hwnd);
+        let x = target.left - bl;
+        let y = target.top - bt;
+        let w = (target.width() + bl + br).max(100);
+        let h = (target.height() + bt + bb).max(80);
+
+        let flags = if activate {
+            SWP_NOACTIVATE
+        } else {
+            SWP_NOZORDER | SWP_NOACTIVATE
+        };
+        let insert_after = if activate { Some(HWND_TOP) } else { None };
+
+        SetWindowPos(hwnd, insert_after, x, y, w, h, flags)
+            .map_err(|e| format!("SetWindowPos failed: {e}"))?;
+
+        if activate {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        Ok(prev_rect)
+    }
+}
+
+pub fn restore_window_rect(hwnd_val: isize, rect: RectI32) -> Result<(), String> {
+    unsafe {
+        let hwnd = hwnd_from_isize(hwnd_val);
+        if !IsWindow(Some(hwnd)).as_bool() {
+            return Err("Window no longer exists".to_string());
+        }
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetWindowPos(
+            hwnd,
+            None,
+            rect.left,
+            rect.top,
+            rect.width().max(100),
+            rect.height().max(80),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+        .map_err(|e| format!("SetWindowPos restore failed: {e}"))
+    }
+}
