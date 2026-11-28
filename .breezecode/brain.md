@@ -46,10 +46,15 @@ Agents: read this for context. With Breeze's tools, add memories with second_bra
 
 ## Facts
 
+- [a2b0e91f2747] remove all emojis from README.md
+  - linked: [b941e6b4ab45] README.md
+  - linked: [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
+  - linked: [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build unins
 - [c79cbe5ab611] connect this folder with this github repo https://github.com/Sapfire151/WinControl10.git
 - [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build uninstall command, and make it run as startup app, improve README.md visualization
   - linked: [b941e6b4ab45] README.md
   - linked: [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
+  - linked: [a2b0e91f2747] remove all emojis from README.md
 - [a7e4232fda05] Crash fix + hover feature
 - [0825f9961cb2] plan me a new feature and analyse current codebase
 - [c2d9178a1aec] WinControl is a native Rust/Win32 Snap Layouts and drag-to-zone window manager for Windows.
@@ -67,6 +72,7 @@ Agents: read this for context. With Breeze's tools, add memories with second_bra
 - [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
   - linked: [b941e6b4ab45] README.md
   - linked: [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build unins
+  - linked: [a2b0e91f2747] remove all emojis from README.md
 - [9aae9d969ebd] [src/main.rs](file:///D:/WinControl/src/main.rs): Application entry point and CLI argument dispatch.
   - linked: [37b3b766d4e5] src/main.rs
 - [c75152b855e2] [src/app.rs](file:///D:/WinControl/src/app.rs): Win32 message loop, hotkeys, drag hooks, and picker orchestration.
@@ -152,6 +158,7 @@ Agents: read this for context. With Breeze's tools, add memories with second_bra
 - [b941e6b4ab45] README.md
   - linked: [07046fb739c2] [README.md](file:///D:/WinControl/README.md): Documentation on features, hotkeys, and CLI flags.
   - linked: [48482d5034d1] can you make the build & run command prompt only have 1 command like one command and it all working and also build unins
+  - linked: [a2b0e91f2747] remove all emojis from README.md
 - [45bda8c90e98] Cargo.toml
   - linked: [adc0d9e4d682] [Cargo.toml](file:///D:/WinControl/Cargo.toml): Project manifest and dependencies (windows 0.61.3, serde).
 - [37b3b766d4e5] src/main.rs

@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🪟 WinControl
+# WinControl
 
 **Windows 11 Snap Layouts — brought to Windows 10**
 
@@ -14,19 +14,19 @@
 
 ---
 
-## ✨ Features
+## Features
 
 | Feature | Description |
 |---|---|
-| **🖱️ Hover Snap** | Rest the cursor on any window's **maximize button** for ~0.4 s — the Snap Layouts flyout opens instantly. Click a zone, move away to dismiss. |
-| **⌨️ Snap Picker** | `Ctrl+Alt+Z` — Floating Windows 11-style layout chooser with 7 built-in presets and live full-screen previews. |
-| **🤏 Drag-to-Snap** | Hold `Shift` and drag any window — zone overlays appear on the monitor under the cursor. Drop to snap. |
-| **🔲 Snap Assist** | After snapping, optionally fill remaining zones from a list of open windows. |
-| **↔️ Quick Halves** | Instant half-screen shortcuts without opening the picker. |
-| **🖥️ Multi-Monitor** | Full per-monitor DPI awareness and taskbar work-area respect. |
-| **🔔 System Tray** | Left-click to open layouts; right-click to toggle features, switch layout, undo, or edit config. |
+| **Hover Snap** | Rest the cursor on any window's **maximize button** for ~0.4 s — the Snap Layouts flyout opens instantly. Click a zone, move away to dismiss. |
+| **Snap Picker** | `Ctrl+Alt+Z` — Floating Windows 11-style layout chooser with 7 built-in presets and live full-screen previews. |
+| **Drag-to-Snap** | Hold `Shift` and drag any window — zone overlays appear on the monitor under the cursor. Drop to snap. |
+| **Snap Assist** | After snapping, optionally fill remaining zones from a list of open windows. |
+| **Quick Halves** | Instant half-screen shortcuts without opening the picker. |
+| **Multi-Monitor** | Full per-monitor DPI awareness and taskbar work-area respect. |
+| **System Tray** | Left-click to open layouts; right-click to toggle features, switch layout, undo, or edit config. |
 
-### ⌨️ Keyboard Shortcuts
+### Keyboard Shortcuts
 
 | Shortcut | Action |
 |---|---|
@@ -39,7 +39,7 @@
 
 ---
 
-## 🚀 Install (One Command)
+## Install (One Command)
 
 > **Requirements:** [Rust & Cargo](https://rustup.rs/) installed.
 
@@ -49,14 +49,14 @@
 ```
 
 That's it. The script will:
-1. 🔨 **Build** the release binary with `cargo build --release`
-2. 📋 **Copy** `WinControl.exe` → `%LOCALAPPDATA%\WinControl\`
-3. 🔑 **Register** it to run automatically at Windows startup
-4. 🚀 **Launch** it immediately — look for the tray icon
+1. **Build** the release binary with `cargo build --release`
+2. **Copy** `WinControl.exe` → `%LOCALAPPDATA%\WinControl\`
+3. **Register** it to run automatically at Windows startup
+4. **Launch** it immediately — look for the tray icon
 
 ---
 
-## 🗑️ Uninstall (One Command)
+## Uninstall (One Command)
 
 ```powershell
 .\uninstall.ps1
@@ -70,7 +70,7 @@ Removes everything:
 
 ---
 
-## 🛠️ Manual Build & CLI
+## Manual Build & CLI
 
 ```powershell
 # Build only
@@ -93,7 +93,7 @@ cargo build --release
 
 ---
 
-## ⚙️ Configuration
+## Configuration
 
 WinControl auto-creates its config on first run:
 
@@ -138,7 +138,7 @@ Zones use a **normalized `[0.0 … 1.0]` coordinate system** relative to the mon
 
 ---
 
-## 🏗️ Architecture
+## Architecture
 
 ```
 WinControl/
@@ -163,6 +163,6 @@ WinControl/
 
 <div align="center">
 
-Made with ❤️ and Rust · Windows 10 / 11
+Made with Rust · Windows 10 / 11
 
 </div>
