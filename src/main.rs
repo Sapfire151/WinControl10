@@ -54,7 +54,7 @@ fn install_startup() {
         let res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(key_path.as_ptr()),
-            0,
+            None,
             KEY_SET_VALUE,
             &mut hkey,
         );
@@ -66,7 +66,7 @@ fn install_startup() {
             let _ = RegSetValueExW(
                 hkey,
                 PCWSTR(value_name.as_ptr()),
-                0,
+                None,
                 REG_SZ,
                 Some(data_bytes),
             );
@@ -104,7 +104,7 @@ fn uninstall() {
         let res = RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(key_path.as_ptr()),
-            0,
+            None,
             KEY_SET_VALUE,
             &mut hkey,
         );
