@@ -1,63 +1,70 @@
-﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    One-command build, install, and launch for WinControl.
+    One-command install and launch for WinControl.
 .DESCRIPTION
-    Builds WinControl in release mode, copies the binary to a permanent
-    location, registers it to run at Windows startup, and launches it.
-.EXAMPLE
-    .\install.ps1
+    From anywhere (no clone, no Rust needed):
+        irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/install.ps1 | iex
+    Downloads the latest release binary, copies it to %LOCALAPPDATA%\WinControl,
+    registers it to run at Windows startup, and launches it.
+    Run from a local clone (.\install.ps1) it builds from source with cargo instead.
 #>
 
 $ErrorActionPreference = "Stop"
+# Kept ASCII-only on purpose: Windows PowerShell 5.1 misreads UTF-8 without a BOM, and iex chokes on a BOM.
 
-# ── Paths ──────────────────────────────────────────────────────────────────────
+# -- Paths ---------------------------------------------------------------------
 $InstallDir  = Join-Path $env:LOCALAPPDATA "WinControl"
 $ExeName     = "WinControl.exe"
 $InstallPath = Join-Path $InstallDir $ExeName
+$DownloadUrl = "https://github.com/Sapfire151/WinControl10/releases/latest/download/WinControl.exe"
+# Empty when piped through iex, so this is only true when run from a clone.
+$FromSource  = $PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "Cargo.toml"))
 
-# ── Banner ─────────────────────────────────────────────────────────────────────
 Write-Host ""
-Write-Host "  ██╗    ██╗██╗███╗   ██╗ ██████╗ ██████╗ ███╗   ██╗████████╗██████╗  ██████╗ ██╗     " -ForegroundColor Cyan
-Write-Host "  ██║    ██║██║████╗  ██║██╔════╝██╔═══██╗████╗  ██║╚══██╔══╝██╔══██╗██╔═══██╗██║     " -ForegroundColor Cyan
-Write-Host "  ██║ █╗ ██║██║██╔██╗ ██║██║     ██║   ██║██╔██╗ ██║   ██║   ██████╔╝██║   ██║██║     " -ForegroundColor Cyan
-Write-Host "  ██║███╗██║██║██║╚██╗██║██║     ██║   ██║██║╚██╗██║   ██║   ██╔══██╗██║   ██║██║     " -ForegroundColor Cyan
-Write-Host "  ╚███╔███╔╝██║██║ ╚████║╚██████╗╚██████╔╝██║ ╚████║   ██║   ██║  ██║╚██████╔╝███████╗" -ForegroundColor Cyan
-Write-Host "   ╚══╝╚══╝ ╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚═════╝ ╚═╝  ╚═══╝   ╚═╝   ╚═╝  ╚═╝ ╚═════╝ ╚══════╝" -ForegroundColor Cyan
-Write-Host ""
-Write-Host "  Snap Layouts for Windows 10  •  Install Script" -ForegroundColor White
+Write-Host "  WinControl - Snap Layouts for Windows 10 - Installer" -ForegroundColor Cyan
 Write-Host ""
 
-# ── 1. Build ───────────────────────────────────────────────────────────────────
-Write-Host "[ 1/4 ]  Building release binary..." -ForegroundColor Yellow
-cargo build --release
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "  ✗ Build failed. See errors above." -ForegroundColor Red
-    exit 1
-}
-Write-Host "  ✓ Build succeeded." -ForegroundColor Green
-Write-Host ""
-
-# ── 2. Copy binary ─────────────────────────────────────────────────────────────
-Write-Host "[ 2/4 ]  Installing to $InstallDir..." -ForegroundColor Yellow
+# -- 1. Get binary -------------------------------------------------------------
 if (-not (Test-Path $InstallDir)) {
     New-Item -ItemType Directory -Path $InstallDir | Out-Null
 }
-$BuiltExe = Join-Path $PSScriptRoot "target\release\wincontrol.exe"
-Copy-Item -Path $BuiltExe -Destination $InstallPath -Force
-Write-Host "  ✓ Copied binary → $InstallPath" -ForegroundColor Green
+# An already-running copy locks the exe; stop it so reinstall/update works.
+Get-Process -Name "wincontrol" -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 300
+
+if ($FromSource) {
+    Write-Host "[ 1/3 ]  Building release binary from source..." -ForegroundColor Yellow
+    Push-Location $PSScriptRoot
+    try { cargo build --release } finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw "Build failed. See errors above." }
+    Copy-Item -Path (Join-Path $PSScriptRoot "target\release\wincontrol.exe") -Destination $InstallPath -Force
+} else {
+    Write-Host "[ 1/3 ]  Downloading latest release..." -ForegroundColor Yellow
+    # Older Windows 10 builds default to TLS 1.0, which GitHub rejects.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $oldProgress = $ProgressPreference
+    $ProgressPreference = "SilentlyContinue"   # the progress bar makes iwr very slow on PS 5.1
+    try {
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $InstallPath -UseBasicParsing
+    } catch {
+        throw "Download failed from $DownloadUrl - is there a published GitHub release with WinControl.exe? ($_)"
+    } finally {
+        $ProgressPreference = $oldProgress
+    }
+}
+Write-Host "  OK  Installed -> $InstallPath" -ForegroundColor Green
 Write-Host ""
 
-# ── 3. Register startup ────────────────────────────────────────────────────────
-Write-Host "[ 3/4 ]  Registering startup entry..." -ForegroundColor Yellow
+# -- 2. Register startup -------------------------------------------------------
+Write-Host "[ 2/3 ]  Registering startup entry..." -ForegroundColor Yellow
 & $InstallPath --install
 Write-Host ""
 
-# ── 4. Launch ─────────────────────────────────────────────────────────────────
-Write-Host "[ 4/4 ]  Launching WinControl..." -ForegroundColor Yellow
+# -- 3. Launch -----------------------------------------------------------------
+Write-Host "[ 3/3 ]  Launching WinControl..." -ForegroundColor Yellow
 Start-Process -FilePath $InstallPath
-Write-Host "  ✓ WinControl is running in the system tray." -ForegroundColor Green
+Write-Host "  OK  WinControl is running in the system tray." -ForegroundColor Green
 Write-Host ""
-Write-Host "  Done! Right-click the tray icon to configure." -ForegroundColor White
-Write-Host "  To uninstall, run: .\uninstall.ps1" -ForegroundColor DarkGray
+Write-Host "  To uninstall, run:" -ForegroundColor DarkGray
+Write-Host "  powershell -c `"irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/uninstall.ps1 | iex`"" -ForegroundColor DarkGray
 Write-Host ""

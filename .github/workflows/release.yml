@@ -1,0 +1,21 @@
+# Push a tag like v0.1.0 to build WinControl.exe and publish it as a GitHub Release.
+# install.ps1 downloads it from releases/latest/download/WinControl.exe.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - run: Copy-Item target\release\wincontrol.exe WinControl.exe
+      - run: gh release create "$env:GITHUB_REF_NAME" WinControl.exe --title "$env:GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

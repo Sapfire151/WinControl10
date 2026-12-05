@@ -41,25 +41,27 @@
 
 ## Install (One Command)
 
-> **Requirements:** [Rust & Cargo](https://rustup.rs/) installed.
+Paste this into PowerShell, Command Prompt, or the Win+R box on any Windows 10/11 PC. You don't need to clone the repo or install Rust:
 
 ```powershell
-# Clone (or open project folder), then run:
-.\install.ps1
+powershell -c "irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/install.ps1 | iex"
 ```
 
 That's it. The script will:
-1. **Build** the release binary with `cargo build --release`
-2. **Copy** `WinControl.exe` → `%LOCALAPPDATA%\WinControl\`
-3. **Register** it to run automatically at Windows startup
-4. **Launch** it immediately — look for the tray icon
+1. **Download** the latest `WinControl.exe` from [GitHub Releases](https://github.com/Sapfire151/WinControl10/releases) to `%LOCALAPPDATA%\WinControl\`
+2. **Register** it to run automatically at Windows startup
+3. **Launch** it immediately — look for the tray icon
+
+Run the same command again to update to the latest release.
+
+> From a local clone, `.\install.ps1` builds from source instead (requires [Rust & Cargo](https://rustup.rs/)).
 
 ---
 
 ## Uninstall (One Command)
 
 ```powershell
-.\uninstall.ps1
+powershell -c "irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/uninstall.ps1 | iex"
 ```
 
 Removes everything:
@@ -151,7 +153,7 @@ WinControl/
 │   ├── renderer.rs    ← GDI+ layered-window overlay rendering
 │   ├── tray.rs        ← System tray icon & context menu
 │   └── window_mgr.rs  ← Window filtering, snap calculations, DWM frame compensation
-├── install.ps1        ← One-command build + install + startup + launch
+├── install.ps1        ← One-command download (or build) + install + startup + launch
 ├── uninstall.ps1      ← One-command full removal
 └── Cargo.toml
 ```
@@ -163,6 +165,6 @@ WinControl/
 
 <div align="center">
 
-Made with Rust · Windows 10 / 11
+Made entirely with Breeze Code · Windows 10 / 11
 
 </div>
