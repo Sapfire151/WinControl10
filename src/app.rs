@@ -581,9 +581,15 @@ impl AppState {
                     .iter()
                     .find(|h| h.local_rect.contains(local_x, local_y))
                     .map(|h| (h.layout_idx, h.zone_idx))
-                    // In the gap between zones of the same tile keep the current zone, so the
-                    // highlight morphs across instead of vanishing and popping back in.
-                    .or_else(|| session.hovered.filter(|&(li, _)| session.geom.tiles.get(li).is_some_and(|t| t.contains(local_x, local_y))));
+                    // In the gaps between zones and tiles keep the current zone, so the highlights
+                    // (and the on-screen preview) morph to the next layout's zone instead of
+                    // vanishing and popping back in.
+                    .or_else(|| {
+                        let grid = session.geom.tiles.iter().fold(RectI32::new(i32::MAX, i32::MAX, i32::MIN, i32::MIN), |g, t| {
+                            RectI32::new(g.left.min(t.left), g.top.min(t.top), g.right.max(t.right), g.bottom.max(t.bottom))
+                        });
+                        session.hovered.filter(|_| grid.contains(local_x, local_y))
+                    });
                 if next != session.hovered {
                     self.set_picker_hover(next);
                 }

@@ -1,17 +1,22 @@
 //! Spring motion for every transition: hover highlights morph between items, panels fade and
-//! slide in/out, snapped windows glide into their zone. One ~60 Hz thread timer drives it all and
-//! stops once everything is at rest. Honors Windows' "Show animations in Windows" (reduced motion).
+//! slide in/out, snapped windows glide into their zone. One frame clock paced by DWM composition
+//! (the display's refresh rate) drives it all and pauses once everything is at rest. Honors Windows' "Show animations in Windows" (reduced motion).
 
 use crate::layout::RectI32;
 use std::cell::{Cell, RefCell};
-use std::time::Instant;
-use windows::core::BOOL;
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use windows::core::{w, BOOL};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindowVisible, KillTimer, SetTimer, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, UpdateLayeredWindow, SPI_GETCLIENTAREAANIMATION, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA,
+    CreateWindowExW, DefWindowProcW, GetWindowRect, IsWindowVisible, PostMessageW, RegisterClassW,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, UpdateLayeredWindow, HWND_MESSAGE,
+    SPI_GETCLIENTAREAANIMATION, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, ULW_ALPHA, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WNDCLASSW,
 };
 
 /// (stiffness, damping). Damping ratio ≈0.8: quick, with a hint of overshoot.
@@ -23,7 +28,7 @@ const GLIDE: (f32, f32) = (300.0, 33.0);
 
 thread_local! {
     static MOTION: Cell<bool> = const { Cell::new(true) };
-    static TIMER: Cell<usize> = const { Cell::new(0) };
+    static FRAME_HWND: Cell<Option<HWND>> = const { Cell::new(None) };
     static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
     static PANELS: RefCell<Vec<Presence>> = const { RefCell::new(Vec::new()) };
     static WINDOWS: RefCell<Vec<(HWND, SpringRect)>> = const { RefCell::new(Vec::new()) };
@@ -301,16 +306,77 @@ fn motion_enabled() -> bool {
     on.as_bool()
 }
 
-/// Makes sure the frame timer runs; it stops itself when everything is at rest.
+const WM_FRAME: u32 = WM_APP + 0x40;
+/// The clock thread should keep ticking.
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// A WM_FRAME is queued or being handled: post no other until it is done.
+static PENDING: AtomicBool = AtomicBool::new(false);
+static CLOCK: OnceLock<std::thread::Thread> = OnceLock::new();
+
+/// Makes sure the frame clock runs; it pauses itself when everything is at rest.
 pub fn kick() {
     MOTION.set(motion_enabled());
-    if TIMER.get() == 0 {
-        LAST.set(Some(Instant::now()));
-        TIMER.set(unsafe { SetTimer(None, 0, 16, Some(on_frame)) });
+    if RUNNING.swap(true, SeqCst) {
+        return;
+    }
+    LAST.set(Some(Instant::now()));
+    let Some(hwnd) = frame_window() else {
+        // No clock window (should not happen): jump everything to its end state instead of freezing.
+        MOTION.set(false);
+        RUNNING.store(false, SeqCst);
+        on_frame();
+        return;
+    };
+    let target = hwnd.0 as isize;
+    CLOCK.get_or_init(|| std::thread::spawn(move || clock_loop(target)).thread().clone()).unpark();
+}
+
+/// Posts one WM_FRAME per DWM composition. SetTimer can't do this: it rounds 16 ms up to two
+/// 15.6 ms system ticks (32 fps) and never matches 120/144 Hz displays.
+fn clock_loop(target: isize) {
+    loop {
+        while !RUNNING.load(SeqCst) {
+            std::thread::park();
+        }
+        let t = Instant::now();
+        // Blocks until the next composition; returns at once when DWM is idle (locked, display off).
+        if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_millis(1) {
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        if !PENDING.swap(true, SeqCst) {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(target as _)), WM_FRAME, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 }
 
-unsafe extern "system" fn on_frame(_: HWND, _: u32, _: usize, _: u32) {
+/// Message-only window on the UI thread that receives the clock's WM_FRAME.
+fn frame_window() -> Option<HWND> {
+    if let Some(h) = FRAME_HWND.get() {
+        return Some(h);
+    }
+    unsafe {
+        let hinstance = GetModuleHandleW(None).ok()?;
+        let cls = WNDCLASSW { lpfnWndProc: Some(frame_proc), hInstance: hinstance.into(), lpszClassName: w!("WinControlFrameClock"), ..Default::default() };
+        RegisterClassW(&cls);
+        let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("WinControlFrameClock"), None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hinstance.into()), None).ok()?;
+        FRAME_HWND.set(Some(h));
+        Some(h)
+    }
+}
+
+unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if msg != WM_FRAME {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    on_frame();
+    // Cleared after painting, so a slow frame lets queued input through before the next one.
+    PENDING.store(false, SeqCst);
+    LRESULT(0)
+}
+
+fn on_frame() {
     let now = Instant::now();
     let dt = LAST
         .replace(Some(now))
@@ -318,7 +384,7 @@ unsafe extern "system" fn on_frame(_: HWND, _: u32, _: usize, _: u32) {
         .min(1.0 / 30.0);
     let busy = tick_panels(dt) | tick_windows(dt) | crate::app::tick_animations(dt) | crate::tray::tick_animations(dt);
     if !busy {
-        let _ = KillTimer(None, TIMER.replace(0));
+        RUNNING.store(false, SeqCst);
     }
 }
 

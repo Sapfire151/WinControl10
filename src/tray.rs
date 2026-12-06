@@ -437,6 +437,8 @@ pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
         .map_or("", |l| l.name.as_str());
     let mut drag_layout = MenuRow::item(0, "Drag layout", active, MenuIcon::None);
     drag_layout.submenu = true;
+    let mut exit = MenuRow::item(IDM_EXIT, "Exit WinControl", "", MenuIcon::None);
+    exit.danger = true;
     let drag_label = if cfg.drag_snap_require_shift { "Snap while Shift-dragging" } else { "Snap while dragging" };
     let rows = vec![
         open,
@@ -450,7 +452,7 @@ pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
         MenuRow::item(IDM_OPEN_CONFIG, "Edit settings file", "", MenuIcon::File),
         MenuRow::item(IDM_RELOAD_CONFIG, "Reload settings", "", MenuIcon::Reload),
         MenuRow::separator(),
-        MenuRow::item(IDM_EXIT, "Exit WinControl", "", MenuIcon::None),
+        exit,
     ];
     let sub_rows = cfg
         .layouts

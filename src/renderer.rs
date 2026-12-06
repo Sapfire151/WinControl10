@@ -917,11 +917,13 @@ pub struct MenuRow {
     pub checked: bool,
     pub bold: bool,
     pub submenu: bool,
+    /// Destructive (Exit): hovers red.
+    pub danger: bool,
 }
 
 impl MenuRow {
     pub fn item(id: usize, label: &str, value: &str, icon: MenuIcon) -> Self {
-        Self { id, label: label.into(), value: value.into(), icon, enabled: true, checked: false, bold: false, submenu: false }
+        Self { id, label: label.into(), value: value.into(), icon, enabled: true, checked: false, bold: false, submenu: false, danger: false }
     }
     pub fn separator() -> Self {
         Self::item(0, "", "", MenuIcon::None)
@@ -972,8 +974,9 @@ pub fn compute_menu_geometry(monitor: &MonitorInfo, rows: &[MenuRow], width: f32
     let (mut pl, mut pt) = match anchor {
         MenuAnchor::AboveLeftOf(x, y) => (x - panel_w, y - panel_h),
         MenuAnchor::Beside(item) => {
-            let right_side = item.right + pad;
-            let pl = if right_side + panel_w <= wa.right { right_side } else { item.left - pad - panel_w };
+            let gap = p(8.);
+            let right_side = item.right + pad + gap;
+            let pl = if right_side + panel_w <= wa.right { right_side } else { item.left - pad - gap - panel_w };
             (pl, item.top - pad)
         }
     };
@@ -986,6 +989,9 @@ pub fn compute_menu_geometry(monitor: &MonitorInfo, rows: &[MenuRow], width: f32
     }
 }
 
+/// Windows' close-button hover red, in both themes.
+const MENU_DANGER: u32 = 0xFFC42B1C;
+
 /// `highlight` = the hover highlight's current (morphing) rect.
 pub fn paint_menu(hwnd: HWND, monitor: &MonitorInfo, geom: &MenuGeometry, rows: &[MenuRow], highlight: Option<RectI32>) -> Result<(), String> {
     let pal = theme::current();
@@ -994,16 +1000,21 @@ pub fn paint_menu(hwnd: HWND, monitor: &MonitorInfo, geom: &MenuGeometry, rows: 
     let canvas = LayeredCanvas::new(geom.screen_rect.width(), geom.screen_rect.height())?;
     canvas.clear(0x00000000);
     draw_surface(&canvas, geom.panel, &pal, s, SHADOW_MENU);
+    // Row under the (morphing) highlight's centre: a danger row turns it red.
+    let hot = highlight.and_then(|h| {
+        let (cx, cy) = h.center();
+        geom.items.iter().position(|r| r.contains(cx, cy)).filter(|&i| rows[i].danger)
+    });
     if let Some(r) = highlight {
-        canvas.draw_round_rect(r, 4.0 * s, Some(pal.hover_row), None);
+        canvas.draw_round_rect(r, 4.0 * s, Some(if hot.is_some() { MENU_DANGER } else { pal.hover_row }), None);
     }
 
-    for (row, r) in rows.iter().zip(geom.items.iter()) {
+    for (i, (row, r)) in rows.iter().zip(geom.items.iter()).enumerate() {
         if row.is_separator() {
             canvas.draw_hline(r.left, r.right, r.top + p(4.), pal.stroke, 1.0);
             continue;
         }
-        let color = if row.enabled { pal.text } else { pal.text_disabled };
+        let color = if hot == Some(i) { 0xFFFFFFFF } else if row.enabled { pal.text } else { pal.text_disabled };
         let ix = (r.left + p(10.)) as f32;
         let iy = (r.top + (r.height() - p(16.)) / 2) as f32;
         draw_menu_icon(&canvas, if row.checked { None } else { Some(row.icon) }, ix, iy, s, color);
