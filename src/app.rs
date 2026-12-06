@@ -580,7 +580,10 @@ impl AppState {
                     .zone_hits
                     .iter()
                     .find(|h| h.local_rect.contains(local_x, local_y))
-                    .map(|h| (h.layout_idx, h.zone_idx));
+                    .map(|h| (h.layout_idx, h.zone_idx))
+                    // In the gap between zones of the same tile keep the current zone, so the
+                    // highlight morphs across instead of vanishing and popping back in.
+                    .or_else(|| session.hovered.filter(|&(li, _)| session.geom.tiles.get(li).is_some_and(|t| t.contains(local_x, local_y))));
                 if next != session.hovered {
                     self.set_picker_hover(next);
                 }

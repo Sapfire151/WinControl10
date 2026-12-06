@@ -1,9 +1,13 @@
 use crate::layout::RectI32;
+use std::cell::{Cell, OnceCell};
 use std::mem::size_of;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation2, UIA_ButtonControlTypeId};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -146,11 +150,78 @@ pub fn max_button_under_cursor(x: i32, y: i32) -> Option<isize> {
             Some(&mut result),
         );
         let val = root.0 as isize;
-        if y > 150 && y < 260 { eprintln!("DBG under={:?} root={:?} ok={} result={} snappable={}", under.0, root.0, ok.0, result, is_snappable_window(val)); }
-        if ok.0 == 0 || result as u32 != HTMAXBUTTON {
+        // ok == 0: hung or timed out, so don't probe it further.
+        if ok.0 == 0 || !is_snappable_window(val) {
             return None;
         }
-        is_snappable_window(val).then_some(val)
+        (result as u32 == HTMAXBUTTON || custom_max_button(root, x, y)).then_some(val)
+    }
+}
+
+thread_local! {
+    static UIA: OnceCell<Option<IUIAutomation2>> = const { OnceCell::new() };
+    /// Cursor at the previous poll; UIA is only asked once the cursor rests (two equal polls).
+    static LAST: Cell<(isize, i32, i32)> = const { Cell::new((0, 0, 0)) };
+    /// Last point UIA was asked about, so a resting cursor is probed once, not every poll.
+    static ASKED: Cell<(isize, i32, i32)> = const { Cell::new((0, 0, 0)) };
+    /// Custom maximize button found by UIA: (root, its screen rect), reused while the cursor stays on it.
+    static FOUND: Cell<Option<(isize, RECT)>> = const { Cell::new(None) };
+}
+
+fn uia() -> Option<IUIAutomation2> {
+    UIA.with(|c| {
+        c.get_or_init(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let a: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+            // Runs on our UI thread: a slow app must not stall it.
+            let _ = a.SetConnectionTimeout(150);
+            let _ = a.SetTransactionTimeout(150);
+            Some(a)
+        })
+        .clone()
+    })
+}
+
+/// Name or AutomationId of a maximize / restore caption button (WPF, WinUI, Electron, Qt...).
+/// shortcut: English labels and ids only; apps that localize the button name are missed.
+fn is_max_label(s: &str) -> bool {
+    let s = s.to_ascii_lowercase();
+    ["maximize", "maximise", "restore", "maxbutton", "max-button", "max_button"].iter().any(|k| s.contains(k))
+}
+
+/// Fallback for custom-drawn title bars that don't answer WM_NCHITTEST with HTMAXBUTTON: asks UI
+/// Automation whether the element under the resting cursor is a maximize / restore button.
+fn custom_max_button(root: HWND, x: i32, y: i32) -> bool {
+    let key = (root.0 as isize, x, y);
+    let resting = LAST.replace(key) == key;
+    if let Some((h, r)) = FOUND.get() {
+        if h == key.0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom {
+            return true;
+        }
+        FOUND.set(None);
+    }
+    unsafe {
+        // Only the top strip of the window's right half: keeps cross-process UIA calls rare.
+        let mut wr = RECT::default();
+        if GetWindowRect(root, &mut wr).is_err() {
+            return false;
+        }
+        let strip = 64 * GetDpiForWindow(root) as i32 / 96;
+        if y - wr.top > strip || x < (wr.left + wr.right) / 2 || !resting || ASKED.replace(key) == key {
+            return false;
+        }
+        let Some(el) = uia().and_then(|a| a.ElementFromPoint(POINT { x, y }).ok()) else {
+            return false;
+        };
+        let button = el.CurrentControlType().is_ok_and(|t| t == UIA_ButtonControlTypeId);
+        let label = |b: windows::core::Result<windows::core::BSTR>| b.is_ok_and(|b| is_max_label(&b.to_string()));
+        if !button || !(label(el.CurrentName()) || label(el.CurrentAutomationId())) {
+            return false;
+        }
+        if let Ok(r) = el.CurrentBoundingRectangle() {
+            FOUND.set(Some((key.0, r)));
+        }
+        true
     }
 }
 
@@ -314,5 +385,20 @@ pub fn get_window_icon(hwnd_val: isize) -> isize {
             return sm as isize;
         }
         GetClassLongPtrW(hwnd, GCLP_HICON) as isize
+    }
+}
+
+#[cfg(test)]
+mod max_label_tests {
+    use super::is_max_label;
+
+    #[test]
+    fn recognises_caption_button_labels() {
+        for s in ["Maximize", "Restore Down", "PART_MaximizeButton", "titlebar-max-button", "Maximise"] {
+            assert!(is_max_label(s), "{s}");
+        }
+        for s in ["Minimize", "Close", "Settings", ""] {
+            assert!(!is_max_label(s), "{s}");
+        }
     }
 }

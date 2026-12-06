@@ -160,11 +160,3 @@ WinControl/
 
 > [!NOTE]
 > WinControl is a **single-instance** background process (enforced by a named Win32 mutex). DWM invisible border offsets are compensated using `DWMWA_EXTENDED_FRAME_BOUNDS` for pixel-perfect snapping.
-
----
-
-<div align="center">
-
-Made entirely with Breeze Code · Windows 10 / 11
-
-</div>
