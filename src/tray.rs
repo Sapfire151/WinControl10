@@ -18,8 +18,8 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyIcon, GetCursorPos, GetSystemMetrics,
-    LoadCursorW, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, GetCursorPos, GetSystemMetrics,
+    LoadCursorW, LoadImageW, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON,
     PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, HICON,
     HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNORMAL,
     WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP,
@@ -89,12 +89,14 @@ impl Drop for TrayIcon {
 
 /// Programmatically paints a crisp 32x32 ARGB Snap Layouts icon (no external .ico asset needed).
 fn create_snap_tray_icon() -> Result<HICON, String> {
-    // Windows decodes PNG icon data natively (Vista+) and scales it to the tray's small-icon size.
-    static PNG: &[u8] = include_bytes!("icon/icon-512.png");
+    // Icon resource 1 (src/icon/icon.ico, embedded by build.rs) has pixel-aligned small sizes;
+    // LoadImageW picks the one matching the tray size instead of blurring a 512px image down.
     unsafe {
+        let hinst = GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
         let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-        CreateIconFromResourceEx(PNG, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR)
-            .map_err(|e| format!("CreateIconFromResourceEx failed: {e}"))
+        LoadImageW(Some(hinst.into()), PCWSTR(1 as _), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .map_err(|e| format!("LoadImageW(icon) failed: {e}"))
     }
 }
 
@@ -504,7 +506,7 @@ mod icon_tests {
     use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 
     #[test]
-    fn tray_icon_loads_from_png_at_small_icon_size() {
+    fn tray_icon_loads_from_resource_at_small_icon_size() {
         let hicon = create_snap_tray_icon().unwrap();
         unsafe {
             let mut ii = ICONINFO::default();
