@@ -83,7 +83,25 @@ struct AssistSession {
     candidates: Vec<WindowEntry>,
     screen_rect: RectI32,
     hits: Vec<AssistItemHit>,
+    /// "Leave empty" button; `hovered_idx == Some(hits.len())` means it is hovered.
+    leave: RectI32,
     hovered_idx: Option<usize>,
+}
+
+impl AssistSession {
+    fn paint(&self, hwnd: HWND) {
+        let space = (self.filled_zones.len() + 1, self.zone_rects.len());
+        let _ = paint_snap_assist(
+            hwnd,
+            &self.monitor,
+            self.screen_rect,
+            &self.candidates,
+            &self.hits,
+            self.leave,
+            self.hovered_idx,
+            space,
+        );
+    }
 }
 
 enum OverlayMode {
@@ -395,19 +413,21 @@ impl AppState {
         }
 
         let target_zone = zone_rects[next_idx];
-        let (screen_rect, hits) = compute_assist_geometry(&monitor, target_zone, &candidates);
-        let remaining = zone_rects.len().saturating_sub(filled_zones.len());
-
+        let (screen_rect, hits, leave) = compute_assist_geometry(&monitor, target_zone, &candidates);
         self.show_single_zone_preview(&monitor, &layout, next_idx);
-        let _ = paint_snap_assist(
-            self.hwnd_picker,
-            &monitor,
+        let session = AssistSession {
+            monitor,
+            layout,
+            zone_rects,
+            filled_zones,
+            used_hwnds,
+            candidates,
             screen_rect,
-            &candidates,
-            &hits,
-            Some(0),
-            remaining,
-        );
+            hits,
+            leave,
+            hovered_idx: Some(0),
+        };
+        session.paint(self.hwnd_picker);
 
         unsafe {
             let _ = SetWindowPos(
@@ -422,17 +442,7 @@ impl AppState {
             let _ = SetForegroundWindow(self.hwnd_picker);
         }
 
-        self.mode = OverlayMode::Assist(AssistSession {
-            monitor,
-            layout,
-            zone_rects,
-            filled_zones,
-            used_hwnds,
-            candidates,
-            screen_rect,
-            hits,
-            hovered_idx: Some(0),
-        });
+        self.mode = OverlayMode::Assist(session);
     }
 
     fn commit_assist_selection(&mut self, item_idx: usize) {
@@ -514,22 +524,11 @@ impl AppState {
                 let next = session
                     .hits
                     .iter()
-                    .position(|h| h.local_rect.contains(local_x, local_y));
+                    .position(|h| h.local_rect.contains(local_x, local_y))
+                    .or_else(|| session.leave.contains(local_x, local_y).then_some(session.hits.len()));
                 if next != session.hovered_idx {
                     session.hovered_idx = next;
-                    let remaining = session
-                        .zone_rects
-                        .len()
-                        .saturating_sub(session.filled_zones.len());
-                    let _ = paint_snap_assist(
-                        self.hwnd_picker,
-                        &session.monitor,
-                        session.screen_rect,
-                        &session.candidates,
-                        &session.hits,
-                        session.hovered_idx,
-                        remaining,
-                    );
+                    session.paint(self.hwnd_picker);
                 }
             }
             OverlayMode::Closed => {}
@@ -548,14 +547,15 @@ impl AppState {
                 .hits
                 .iter()
                 .position(|h| h.local_rect.contains(local_x, local_y))
-                .map(|idx| (1usize, idx, 0usize)),
+                .map(|idx| (1usize, idx, 0usize))
+                .or_else(|| session.leave.contains(local_x, local_y).then_some((2, 0, 0))),
             OverlayMode::Closed => None,
         };
         if let Some((kind, a, b)) = action {
-            if kind == 0 {
-                self.commit_picker_selection(a, b);
-            } else {
-                self.commit_assist_selection(a);
+            match kind {
+                0 => self.commit_picker_selection(a, b),
+                1 => self.commit_assist_selection(a),
+                _ => self.close_all_overlays(),
             }
         }
     }
@@ -659,8 +659,10 @@ impl AppState {
                     return;
                 }
                 if vk == VK_RETURN.0 {
-                    if let Some(idx) = session.hovered_idx {
-                        self.commit_assist_selection(idx);
+                    match session.hovered_idx {
+                        Some(idx) if idx < n => self.commit_assist_selection(idx),
+                        Some(_) => self.close_all_overlays(),
+                        None => {}
                     }
                     return;
                 }
@@ -671,28 +673,18 @@ impl AppState {
                     }
                     return;
                 }
+                // Arrows cycle through the rows and the "Leave empty" button.
+                let total = n + 1;
                 let cur = session.hovered_idx.unwrap_or(0);
                 let next = if vk == VK_DOWN.0 || vk == VK_RIGHT.0 {
-                    (cur + 1) % n
+                    (cur + 1) % total
                 } else if vk == VK_UP.0 || vk == VK_LEFT.0 {
-                    (cur + n - 1) % n
+                    (cur + total - 1) % total
                 } else {
                     return;
                 };
                 session.hovered_idx = Some(next);
-                let remaining = session
-                    .zone_rects
-                    .len()
-                    .saturating_sub(session.filled_zones.len());
-                let _ = paint_snap_assist(
-                    self.hwnd_picker,
-                    &session.monitor,
-                    session.screen_rect,
-                    &session.candidates,
-                    &session.hits,
-                    session.hovered_idx,
-                    remaining,
-                );
+                session.paint(self.hwnd_picker);
             }
             OverlayMode::Closed => {}
         }
@@ -911,7 +903,6 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 // messages (e.g. win-event callbacks) that would otherwise be dropped on re-entry.
                 let needed = with_state(|st| st.hover_needs_hit_test()).unwrap_or(false);
                 let hit = if needed { max_button_under_cursor(cx, cy) } else { None };
-                if cy > 150 && cy < 260 { eprintln!("DBG poll ({cx},{cy}) needed={needed} hit={hit:?}"); }
                 with_state(|st| st.on_hover_poll(cx, cy, hit));
             }
             LRESULT(0)
@@ -971,7 +962,6 @@ unsafe extern "system" fn picker_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg != WM_MOUSEMOVE && msg != 0x84 && msg != 0x20 { eprintln!("DBG picker msg 0x{msg:x} borrowed={}", APP_STATE.with(|c| c.try_borrow_mut().is_err())); }
     match msg {
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;

@@ -5,6 +5,7 @@ mod config;
 mod layout;
 mod monitor;
 mod renderer;
+mod theme;
 mod tray;
 mod window_mgr;
 

@@ -276,3 +276,35 @@ pub fn restore_window_rect(hwnd_val: isize, rect: RectI32) -> Result<(), String>
         .map_err(|e| format!("SetWindowPos restore failed: {e}"))
     }
 }
+
+/// The window's small icon, or 0. Borrowed from the window/class: never destroy it.
+pub fn get_window_icon(hwnd_val: isize) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassLongPtrW, GCLP_HICON, GCLP_HICONSM, ICON_BIG, ICON_SMALL, ICON_SMALL2, WM_GETICON,
+    };
+    let hwnd = hwnd_from_isize(hwnd_val);
+    for kind in [ICON_SMALL2, ICON_SMALL, ICON_BIG] {
+        let mut result = 0usize;
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                30,
+                Some(&mut result),
+            )
+        };
+        if ok.0 != 0 && result != 0 {
+            return result as isize;
+        }
+    }
+    unsafe {
+        let sm = GetClassLongPtrW(hwnd, GCLP_HICONSM);
+        if sm != 0 {
+            return sm as isize;
+        }
+        GetClassLongPtrW(hwnd, GCLP_HICON) as isize
+    }
+}

@@ -1,0 +1,697 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-05T16:05:17+00:00",
+  "title": "Design System: WinControl",
+  "extensions": {
+    "colorMeta": {
+      "accent-system": {
+        "role": "primary",
+        "displayName": "System Accent (Windows default)",
+        "canonical": "#0078D4",
+        "argb": "0xFF0078D4",
+        "tonalRamp": [
+          "#002B4C",
+          "#004C87",
+          "#006DC1",
+          "#008EFB",
+          "#37A8FF",
+          "#71C1FF",
+          "#ABDBFF",
+          "#E6F4FF"
+        ]
+      },
+      "accent-fill-light": {
+        "role": "primary",
+        "displayName": "Accent Fill, light (AccentDark1)",
+        "canonical": "#0067C0",
+        "argb": "0xFF0067C0",
+        "tonalRamp": [
+          "#00294C",
+          "#004887",
+          "#0068C1",
+          "#0087FB",
+          "#37A2FF",
+          "#71BDFF",
+          "#ABD8FF",
+          "#E6F3FF"
+        ]
+      },
+      "accent-fill-dark": {
+        "role": "primary",
+        "displayName": "Accent Fill, dark (AccentLight2)",
+        "canonical": "#4CC2FF",
+        "argb": "0xFF4CC2FF",
+        "tonalRamp": [
+          "#00324C",
+          "#005987",
+          "#007FC1",
+          "#00A6FB",
+          "#37BBFF",
+          "#71CFFF",
+          "#ABE2FF",
+          "#E6F6FF"
+        ]
+      },
+      "surface-light": {
+        "role": "neutral",
+        "displayName": "Surface Light",
+        "canonical": "#F9F9F9",
+        "argb": "0xFFF9F9F9",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Surface Dark",
+        "canonical": "#2C2C2C",
+        "argb": "0xFF2C2C2C",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "stroke-light": {
+        "role": "neutral",
+        "displayName": "Stroke Light",
+        "canonical": "rgba(0,0,0,0.08)",
+        "argb": "0x14000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "stroke-dark": {
+        "role": "neutral",
+        "displayName": "Stroke Dark",
+        "canonical": "rgba(255,255,255,0.09)",
+        "argb": "0x17FFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-light": {
+        "role": "neutral",
+        "displayName": "Text Light",
+        "canonical": "#1A1A1A",
+        "argb": "0xFF1A1A1A",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-dark": {
+        "role": "neutral",
+        "displayName": "Text Dark",
+        "canonical": "#FFFFFF",
+        "argb": "0xFFFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-secondary-light": {
+        "role": "neutral",
+        "displayName": "Text Secondary Light",
+        "canonical": "#5C5C5C",
+        "argb": "0xFF5C5C5C",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-secondary-dark": {
+        "role": "neutral",
+        "displayName": "Text Secondary Dark",
+        "canonical": "#C5C5C5",
+        "argb": "0xFFC5C5C5",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-disabled-light": {
+        "role": "neutral",
+        "displayName": "Text Disabled Light",
+        "canonical": "#A0A0A0",
+        "argb": "0xFFA0A0A0",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "text-disabled-dark": {
+        "role": "neutral",
+        "displayName": "Text Disabled Dark",
+        "canonical": "#7A7A7A",
+        "argb": "0xFF7A7A7A",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "hover-tile-light": {
+        "role": "neutral",
+        "displayName": "Hover Tile Light",
+        "canonical": "rgba(0,0,0,0.04)",
+        "argb": "0x0A000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "hover-row-light": {
+        "role": "neutral",
+        "displayName": "Hover Row Light",
+        "canonical": "rgba(0,0,0,0.05)",
+        "argb": "0x0D000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "hover-dark": {
+        "role": "neutral",
+        "displayName": "Hover Dark",
+        "canonical": "rgba(255,255,255,0.06)",
+        "argb": "0x0FFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "zone-light": {
+        "role": "neutral",
+        "displayName": "Zone Light",
+        "canonical": "#FFFFFF",
+        "argb": "0xFFFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "zone-dark": {
+        "role": "neutral",
+        "displayName": "Zone Dark",
+        "canonical": "#3B3B3B",
+        "argb": "0xFF3B3B3B",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "zone-stroke-light": {
+        "role": "neutral",
+        "displayName": "Zone Stroke Light",
+        "canonical": "#868686",
+        "argb": "0xFF868686",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "zone-stroke-dark": {
+        "role": "neutral",
+        "displayName": "Zone Stroke Dark",
+        "canonical": "#8A8A8A",
+        "argb": "0xFF8A8A8A",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "keycap-light": {
+        "role": "neutral",
+        "displayName": "Keycap Light",
+        "canonical": "#FFFFFF",
+        "argb": "0xFFFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "keycap-dark": {
+        "role": "neutral",
+        "displayName": "Keycap Dark",
+        "canonical": "rgba(255,255,255,0.06)",
+        "argb": "0x0FFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "keycap-stroke-light": {
+        "role": "neutral",
+        "displayName": "Keycap Stroke Light",
+        "canonical": "rgba(0,0,0,0.16)",
+        "argb": "0x29000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "keycap-stroke-dark": {
+        "role": "neutral",
+        "displayName": "Keycap Stroke Dark",
+        "canonical": "rgba(255,255,255,0.18)",
+        "argb": "0x2EFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "button-light": {
+        "role": "neutral",
+        "displayName": "Button Light",
+        "canonical": "#FFFFFF",
+        "argb": "0xFFFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "button-hover-light": {
+        "role": "neutral",
+        "displayName": "Button Hover Light",
+        "canonical": "#F6F6F6",
+        "argb": "0xFFF6F6F6",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "button-dark": {
+        "role": "neutral",
+        "displayName": "Button Dark",
+        "canonical": "#373737",
+        "argb": "0xFF373737",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "button-hover-dark": {
+        "role": "neutral",
+        "displayName": "Button Hover Dark",
+        "canonical": "#3D3D3D",
+        "argb": "0xFF3D3D3D",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "overlay-zone-fill": {
+        "role": "neutral",
+        "displayName": "Overlay Zone Fill",
+        "canonical": "rgba(128,128,128,0.16)",
+        "argb": "0x29808080",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "overlay-zone-stroke": {
+        "role": "neutral",
+        "displayName": "Overlay Zone Stroke",
+        "canonical": "rgba(255,255,255,0.7)",
+        "argb": "0xB2FFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "overlay-zone-ring": {
+        "role": "neutral",
+        "displayName": "Overlay Zone Ring",
+        "canonical": "rgba(0,0,0,0.5)",
+        "argb": "0x80000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "overlay-stroke-light": {
+        "role": "neutral",
+        "displayName": "Overlay Stroke Light",
+        "canonical": "rgba(0,0,0,0.10)",
+        "argb": "0x1A000000",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      },
+      "overlay-stroke-dark": {
+        "role": "neutral",
+        "displayName": "Overlay Stroke Dark",
+        "canonical": "rgba(255,255,255,0.12)",
+        "argb": "0x1FFFFFFF",
+        "tonalRamp": [
+          "#262626",
+          "#434343",
+          "#616161",
+          "#7E7E7E",
+          "#9B9B9B",
+          "#B8B8B8",
+          "#D5D5D5",
+          "#F2F2F2"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Title",
+        "purpose": "The one heading per surface: picker title, Snap Assist heading."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Menu items, Snap Assist window titles, button labels, drag status pill."
+      },
+      "body-strong": {
+        "displayName": "Body Strong",
+        "purpose": "Tray menu default item and the zone name in the drag pill."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Secondary text: target window name, tile labels, hint row, menu shortcut column."
+      },
+      "keycap": {
+        "displayName": "Keycap",
+        "purpose": "Labels inside keycaps."
+      }
+    },
+    "fontNotes": "Segoe UI is the Windows 10 system face; switch to Leelawadee UI when the string contains Thai. Segoe UI Variable is not shipped on Windows 10.",
+    "units": "All px at 100% scale; multiply by the monitor DPI scale. rgba maps to GDI+ ARGB with alpha = round(a * 255).",
+    "accentSource": "Read AccentPalette from the registry: AccentDark1 fills in light mode, AccentLight2 in dark. Active drag zone tint = accent fill at 42% alpha (0x6B). Re-read on WM_SETTINGCHANGE.",
+    "themeSource": "AppsUseLightTheme. Each -light token has a -dark sibling.",
+    "shadows": [
+      {
+        "name": "flyout",
+        "value": "0 8px 24px rgba(0,0,0,0.20), 0 2px 6px rgba(0,0,0,0.10)",
+        "purpose": "Maximize-hover flyout, Snap Assist panel; default for floating surfaces."
+      },
+      {
+        "name": "picker",
+        "value": "0 8px 24px rgba(0,0,0,0.18), 0 2px 6px rgba(0,0,0,0.10)",
+        "purpose": "Centred Snap layouts picker."
+      },
+      {
+        "name": "menu",
+        "value": "0 8px 24px rgba(0,0,0,0.22), 0 2px 6px rgba(0,0,0,0.12)",
+        "purpose": "Custom-drawn tray menu."
+      },
+      {
+        "name": "overlay-pill",
+        "value": "0 8px 24px rgba(0,0,0,0.20)",
+        "purpose": "Drag status pill."
+      },
+      {
+        "name": "drag-zone-active",
+        "value": "0 0 0 1px rgba(0,0,0,0.5), 0 8px 24px rgba(0,0,0,0.18)",
+        "purpose": "Targeted drag-to-snap zone."
+      }
+    ],
+    "motion": [],
+    "openItems": [
+      "Entrance motion (about 150ms fade/rise, skipped when SPI_GETCLIENTAREAANIMATION is off)",
+      "High-contrast mode (SPI_GETHIGHCONTRAST switches to system colours)",
+      "Tray-menu access keys",
+      "Keyboard focus visual",
+      "Painted-shadow DIB margin per DPI",
+      "Thai text rendering"
+    ]
+  },
+  "components": [
+    {
+      "name": "Layout Tile",
+      "kind": "custom",
+      "refersTo": "layout-tile",
+      "description": "Monitor miniature in the picker; the hovered zone fills with the accent where the window will land.",
+      "html": "<div class=\"ds-tile\"><div class=\"ds-mini\"><button class=\"ds-zone ds-on\" style=\"left:1.5px;top:1.5px;width:calc(50% - 3px);height:calc(100% - 3px)\" aria-label=\"Snap to Main\"></button><button class=\"ds-zone\" style=\"left:calc(50% + 1.5px);top:1.5px;width:calc(50% - 3px);height:calc(50% - 3px)\" aria-label=\"Snap to Top right\"></button><button class=\"ds-zone\" style=\"left:calc(50% + 1.5px);top:calc(50% + 1.5px);width:calc(50% - 3px);height:calc(50% - 3px)\" aria-label=\"Snap to Bottom right\"></button></div><div class=\"ds-label\"><span class=\"ds-key\">4</span>Main + 2 Stacked</div></div>",
+      "css": ".ds-tile{width:132px;padding:8px 8px 6px;border-radius:6px;background:#F9F9F9;font-family:'Segoe UI','Leelawadee UI',sans-serif}.ds-tile:hover{background:linear-gradient(rgba(0,0,0,0.04),rgba(0,0,0,0.04)),#F9F9F9}.ds-mini{position:relative;aspect-ratio:16/9}.ds-zone{position:absolute;box-sizing:border-box;padding:0;background:#FFFFFF;border:1px solid #868686;border-radius:3px;cursor:pointer}.ds-zone:hover,.ds-zone.ds-on{background:#0067C0;border-color:#0067C0}.ds-label{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;color:#5C5C5C;white-space:nowrap}.ds-key{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:4px;border:1px solid rgba(0,0,0,0.16);border-bottom-width:2px;background:#FFFFFF;font-size:11px;line-height:1}"
+    },
+    {
+      "name": "Keycap",
+      "kind": "chip",
+      "refersTo": "keycap",
+      "description": "Visible, optional shortcut hint followed by a caption label.",
+      "html": "<span class=\"ds-hint\"><span class=\"ds-keycap\">Esc</span>Close</span>",
+      "css": ".ds-hint{display:inline-flex;align-items:center;gap:6px;font-family:'Segoe UI','Leelawadee UI',sans-serif;font-size:12px;color:#5C5C5C}.ds-keycap{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:4px;border:1px solid rgba(0,0,0,0.16);border-bottom-width:2px;background:#FFFFFF;color:#5C5C5C;font-size:11px;line-height:1}"
+    },
+    {
+      "name": "Tray Menu",
+      "kind": "nav",
+      "refersTo": "menu",
+      "description": "Custom-drawn Windows 11-style context menu replacing the stock Win32 tray menu.",
+      "html": "<div class=\"ds-menu\" role=\"menu\"><button class=\"ds-mi ds-default\" role=\"menuitem\"><span class=\"ds-ic\"></span>Open snap layouts<span class=\"ds-sc\">Ctrl+Alt+Z</span></button><button class=\"ds-mi\" role=\"menuitem\" disabled><span class=\"ds-ic\"></span>Undo last snap<span class=\"ds-sc\">Ctrl+Alt+U</span></button><div class=\"ds-sep\" role=\"separator\"></div><button class=\"ds-mi\" role=\"menuitemcheckbox\" aria-checked=\"true\"><span class=\"ds-ic\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><path d=\"M3 8.5 L6.5 12 L13 4.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.3\"/></svg></span>Snap while Shift-dragging</button><div class=\"ds-sep\" role=\"separator\"></div><button class=\"ds-mi\" role=\"menuitem\"><span class=\"ds-ic\"></span>Exit WinControl</button></div>",
+      "css": ".ds-menu{width:316px;box-sizing:border-box;padding:4px;display:flex;flex-direction:column;background:#F9F9F9;border:1px solid rgba(0,0,0,0.08);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.22),0 2px 6px rgba(0,0,0,0.12);font-family:'Segoe UI','Leelawadee UI',sans-serif}.ds-mi{height:32px;border:0;border-radius:4px;background:transparent;color:#1A1A1A;display:flex;align-items:center;gap:12px;padding:0 12px 0 10px;font:inherit;font-size:13px;text-align:left;cursor:pointer}.ds-mi:hover{background:rgba(0,0,0,0.05)}.ds-mi:disabled{color:#A0A0A0;background:transparent;cursor:default}.ds-mi:disabled .ds-sc{color:#A0A0A0}.ds-default{font-weight:600}.ds-default .ds-sc{font-weight:400}.ds-ic{width:16px;height:16px;flex-shrink:0}.ds-sc{margin-left:auto;padding-left:16px;font-size:12px;color:#5C5C5C}.ds-sep{height:1px;margin:4px 0;background:rgba(0,0,0,0.08)}"
+    },
+    {
+      "name": "Snap Assist Row",
+      "kind": "custom",
+      "refersTo": "assist-row",
+      "description": "One candidate window: real window icon, truncated title, number keycap.",
+      "html": "<button class=\"ds-row\"><span class=\"ds-wicon\" aria-hidden=\"true\"></span><span class=\"ds-title\">Q3 budget.xlsx — Excel</span><span class=\"ds-rkey\">1</span></button>",
+      "css": ".ds-row{width:322px;height:40px;padding:0 8px;display:flex;align-items:center;gap:12px;border:0;border-radius:4px;background:#F9F9F9;color:#1A1A1A;font-family:'Segoe UI','Leelawadee UI',sans-serif;font-size:13px;text-align:left;cursor:pointer}.ds-row:hover{background:linear-gradient(rgba(0,0,0,0.05),rgba(0,0,0,0.05)),#F9F9F9}.ds-wicon{width:20px;height:20px;flex-shrink:0;border:1px dashed #868686;box-sizing:border-box}.ds-title{flex-grow:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds-rkey{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 4px;box-sizing:border-box;border-radius:4px;border:1px solid rgba(0,0,0,0.16);border-bottom-width:2px;background:#FFFFFF;color:#5C5C5C;font-size:11px;line-height:1}"
+    },
+    {
+      "name": "Standard Button",
+      "kind": "button",
+      "refersTo": "button-standard",
+      "description": "Neutral Windows button, used for Snap Assist's Leave empty.",
+      "html": "<button class=\"ds-btn\">Leave empty</button>",
+      "css": ".ds-btn{height:32px;padding:0 16px;border-radius:4px;background:#FFFFFF;border:1px solid rgba(0,0,0,0.08);color:#1A1A1A;font-family:'Segoe UI','Leelawadee UI',sans-serif;font-size:13px;cursor:pointer}.ds-btn:hover{background:#F6F6F6}"
+    },
+    {
+      "name": "Drag Zone and Status Pill",
+      "kind": "custom",
+      "refersTo": "drag-zone",
+      "description": "Drag-to-snap zones over the wallpaper; the targeted zone takes the accent tint and stroke.",
+      "html": "<div class=\"ds-wall\"><div class=\"ds-dz\"></div><div class=\"ds-dz ds-dz-on\"><div class=\"ds-pill\">Release to snap to <strong>top right</strong></div></div></div>",
+      "css": ".ds-wall{display:flex;gap:8px;padding:8px;width:560px;height:200px;background:#2D5F94;font-family:'Segoe UI','Leelawadee UI',sans-serif}.ds-dz{flex:1;box-sizing:border-box;border-radius:8px;background:rgba(128,128,128,0.16);border:1px solid rgba(255,255,255,0.7);box-shadow:0 0 0 1px rgba(0,0,0,0.5);display:flex;justify-content:center;align-items:flex-start;padding-top:16px}.ds-dz:hover,.ds-dz-on{background:rgba(0,103,192,0.42);border:2px solid #0067C0;box-shadow:0 0 0 1px rgba(0,0,0,0.5),0 8px 24px rgba(0,0,0,0.18)}.ds-pill{padding:8px 14px;background:#F9F9F9;border:1px solid rgba(0,0,0,0.10);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.20);font-size:13px;color:#1A1A1A;white-space:nowrap}.ds-pill strong{font-weight:600}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Feature Windows Forgot to Ship",
+    "overview": "Every WinControl surface should read as a Windows system flyout, not as an app with its own skin. The world is Fluent as it appears on Windows 10: solid light-grey or charcoal surfaces standing in for acrylic, 8px corners, 1px hairline strokes, a soft two-layer drop shadow, Segoe UI at small system sizes, and the user's own Windows accent as the only colour. Nothing is branded; the product disappears into the shell.\n\nDensity is system-flyout density: 12-14px type, 32-40px rows, 2-8px gaps. Surfaces appear for a second mid-task, so they are compact and quiet at rest, and the accent appears only where an action will happen (the zone the window will land in, the hovered state). Layout tiles are miniatures of the monitor; the signature moment is a zone filling with the accent exactly where the window will go.\n\nLight and dark follow the Windows app setting (`AppsUseLightTheme`). Every token below exists in a light and a dark form; the frontmatter components show the light form, and the dark form swaps each `-light` token for its `-dark` sibling. The old look (dark navy panel with neon-blue zones, stock Win32 tray menu, ARGB constants in `src/renderer.rs`) is replaced by this document.",
+    "keyCharacteristics": [
+      "Native Windows 10 Fluent, played straight; no WinControl branding on any surface.",
+      "Solid surfaces (#F9F9F9 light, #2C2C2C dark) with a 1px hairline and soft shadow; no painted acrylic or blur.",
+      "System accent only, read from the Windows AccentPalette, only on hover, selection and the landing zone.",
+      "Segoe UI at 11-14px, with Leelawadee UI for Thai.",
+      "Every shortcut is visible as a keycap, never required."
+    ],
+    "rules": [
+      {
+        "name": "The Borrowed Accent Rule",
+        "body": "The only chromatic colour on any surface is the user's Windows accent from the AccentPalette (AccentDark1 in light, AccentLight2 in dark). There is no WinControl brand colour.",
+        "section": "colors"
+      },
+      {
+        "name": "The Landing-Only Rule",
+        "body": "Accent fills mark where a window will land (hovered or selected zone, active drag zone) and nothing else. Hover on tiles, rows and menu items is a neutral wash, not accent.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two-Weight Rule",
+        "body": "Only 400 and 600 exist. Emphasis is 600 or secondary colour, never size jumps or italics.",
+        "section": "typography"
+      },
+      {
+        "name": "The Soft Shadow Rule",
+        "body": "Shadows are diffuse and offset downward only (y 2-8px, blur 6-24px, black at 10-22%). Never a hard or zero-blur offset shadow.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** read light/dark from `AppsUseLightTheme` and the accent from `AccentPalette` (AccentDark1 light, AccentLight2 dark) at startup and on `WM_SETTINGCHANGE`.",
+      "**Do** scale every px value by the monitor's DPI scale.",
+      "**Do** draw each window's real icon in Snap Assist (`WM_GETICON`, falling back to `GCLP_HICON`). The coloured squares with glyphs in the mockups are placeholders only.",
+      "**Do** use Segoe UI, switching to Leelawadee UI for Thai strings.",
+      "**Do** show a keycap next to every keyboard-reachable action, and keep every action reachable with the mouse alone.",
+      "**Do** treat these as open and undesigned until specified: entrance motion (about 150ms fade/rise, skipped when `SPI_GETCLIENTAREAANIMATION` is off), high-contrast mode (`SPI_GETHIGHCONTRAST` switches to system colours), tray-menu access keys, the keyboard focus visual, painted-shadow DIB margin per DPI, and Thai text rendering."
+    ],
+    "donts": [
+      "**Don't** add a WinControl brand colour, logo mark, or any colour other than the Windows accent.",
+      "**Don't** fill hover states with the accent; accent is for the landing zone only.",
+      "**Don't** name Segoe UI Variable as the font; Windows 10 does not ship it.",
+      "**Don't** fake acrylic with blur or noise; the solid surface colours are the acrylic fallback.",
+      "**Don't** bring back the dark navy panel, neon-blue zones, or tiny grey hint text this system replaces."
+    ]
+  }
+}

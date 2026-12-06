@@ -1,18 +1,29 @@
 use crate::config::AppConfig;
+use crate::layout::RectI32;
+use crate::monitor::{monitor_from_point, MonitorInfo};
+use crate::renderer::{compute_menu_geometry, paint_menu, MenuAnchor, MenuGeometry, MenuIcon, MenuRow};
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SPACE, VK_UP,
+};
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    SetForegroundWindow, TrackPopupMenu, HICON, ICONINFO, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_SHOWNORMAL, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP,
+    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, GetCursorPos, LoadCursorW,
+    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, HICON,
+    HWND_TOPMOST, ICONINFO, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL,
+    WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -27,6 +38,7 @@ pub const IDM_TOGGLE_HOVER: usize = 1008;
 pub const IDM_LAYOUT_BASE: usize = 2000;
 
 const TRAY_ICON_ID: u32 = 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -120,96 +132,361 @@ fn create_snap_tray_icon() -> Result<HICON, String> {
     }
 }
 
-pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
+// ─── Custom-drawn tray menu (DESIGN.md "Tray Menu") ─────────────────────────
+// Two layered popups (main + drag-layout submenu). Choosing an item posts the same WM_COMMAND ids
+// to the control window that the stock Win32 menu used to send.
 
-        let open_label = HSTRING::from(format!("Open Snap Layouts ({})", cfg.hotkey));
-        let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_PICKER, &open_label);
+struct MenuPanel {
+    hwnd: HWND,
+    rows: Vec<MenuRow>,
+    geom: MenuGeometry,
+    hovered: Option<usize>,
+}
 
-        let undo_flags = if can_undo {
-            MF_STRING
-        } else {
-            MF_STRING | MF_GRAYED
-        };
-        let _ = AppendMenuW(menu, undo_flags, IDM_UNDO_SNAP, w!("Undo Last Snap (Ctrl+Alt+U)"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+impl MenuPanel {
+    fn paint(&self, monitor: &MonitorInfo) {
+        let _ = paint_menu(self.hwnd, monitor, &self.geom, &self.rows, self.hovered);
+    }
 
-        if let Ok(sub) = CreatePopupMenu() {
-            for (idx, layout) in cfg.layouts.iter().enumerate() {
-                let flags = if layout.id == cfg.drag_snap_layout_id {
-                    MF_STRING | MF_CHECKED
-                } else {
-                    MF_STRING | MF_UNCHECKED
-                };
-                let item = HSTRING::from(format!("{} ({} zones)", layout.name, layout.zones.len()));
-                let _ = AppendMenuW(sub, flags, IDM_LAYOUT_BASE + idx, &item);
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        self.geom
+            .items
+            .iter()
+            .position(|r| r.contains(x, y))
+            .filter(|&i| self.rows[i].is_actionable())
+    }
+
+    /// Next actionable row after `hovered` in direction `step` (+1 / -1), wrapping.
+    fn step(&self, step: isize) -> Option<usize> {
+        let n = self.rows.len() as isize;
+        let mut i = self.hovered.map_or(if step > 0 { -1 } else { n }, |h| h as isize);
+        for _ in 0..n {
+            i = (i + step).rem_euclid(n);
+            if self.rows[i as usize].is_actionable() {
+                return Some(i as usize);
             }
-            let _ = AppendMenuW(
-                menu,
-                MF_POPUP,
-                sub.0 as usize,
-                w!("Active Drag-Snap Layout"),
-            );
         }
+        None
+    }
+}
 
-        let drag_flags = if cfg.drag_snap_enabled {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
+struct MenuState {
+    ctrl: HWND,
+    monitor: MonitorInfo,
+    main: MenuPanel,
+    sub_hwnd: HWND,
+    sub_rows: Vec<MenuRow>,
+    sub: Option<MenuPanel>,
+    /// Keyboard focus is in the submenu.
+    kb_sub: bool,
+}
+
+enum MenuAction {
+    None,
+    Close,
+    Command(HWND, usize),
+}
+
+impl MenuState {
+    fn open_sub(&mut self, parent_idx: usize, from_keyboard: bool) {
+        if self.sub.is_none() {
+            let item = self.main.geom.items[parent_idx];
+            let (ox, oy) = (self.main.geom.screen_rect.left, self.main.geom.screen_rect.top);
+            let anchor = RectI32::new(item.left + ox, item.top + oy, item.right + ox, item.bottom + oy);
+            let geom = compute_menu_geometry(&self.monitor, &self.sub_rows, 240.0, MenuAnchor::Beside(anchor));
+            let panel = MenuPanel { hwnd: self.sub_hwnd, rows: self.sub_rows.clone(), geom, hovered: None };
+            let r = panel.geom.screen_rect;
+            panel.paint(&self.monitor);
+            unsafe {
+                let _ = SetWindowPos(panel.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW | SWP_NOACTIVATE);
+            }
+            self.sub = Some(panel);
+        }
+        if from_keyboard {
+            if let Some(sub) = self.sub.as_mut() {
+                sub.hovered = sub.rows.iter().position(|r| r.checked).or_else(|| sub.step(1));
+                sub.paint(&self.monitor);
+            }
+            self.kb_sub = true;
+        }
+    }
+
+    fn close_sub(&mut self) {
+        if let Some(sub) = self.sub.take() {
+            unsafe {
+                let _ = ShowWindow(sub.hwnd, SW_HIDE);
+            }
+        }
+        self.kb_sub = false;
+    }
+
+    fn set_hover(&mut self, in_sub: bool, idx: Option<usize>) {
+        let monitor = &self.monitor;
+        let panel = if in_sub { self.sub.as_mut() } else { Some(&mut self.main) };
+        if let Some(p) = panel {
+            if p.hovered != idx {
+                p.hovered = idx;
+                p.paint(monitor);
+            }
+        }
+    }
+
+    fn on_mouse_move(&mut self, hwnd: HWND, x: i32, y: i32) {
+        if hwnd == self.main.hwnd {
+            let hit = self.main.hit(x, y);
+            if hit.is_none() && self.sub.is_some() {
+                return; // keep the submenu's parent highlighted while crossing gaps
+            }
+            self.set_hover(false, hit);
+            match hit {
+                Some(i) if self.main.rows[i].submenu => self.open_sub(i, false),
+                Some(_) => self.close_sub(),
+                None => {}
+            }
+        } else if let Some(sub) = self.sub.as_ref() {
+            let hit = sub.hit(x, y);
+            self.set_hover(true, hit);
+            self.kb_sub = true;
+        }
+    }
+
+    fn on_mouse_leave(&mut self, hwnd: HWND) {
+        let in_sub = hwnd != self.main.hwnd;
+        if in_sub || self.sub.is_none() {
+            self.set_hover(in_sub, None);
+        }
+    }
+
+    fn on_click(&mut self, hwnd: HWND, x: i32, y: i32) -> MenuAction {
+        let in_sub = hwnd != self.main.hwnd;
+        let panel = if in_sub { self.sub.as_ref() } else { Some(&self.main) };
+        let Some(i) = panel.and_then(|p| p.hit(x, y)) else {
+            return MenuAction::None;
         };
-        let drag_text = if cfg.drag_snap_require_shift {
-            w!("Drag-to-Snap (Hold Shift)")
-        } else {
-            w!("Drag-to-Snap (Always Active)")
+        if !in_sub && self.main.rows[i].submenu {
+            self.open_sub(i, false);
+            return MenuAction::None;
+        }
+        let rows = if in_sub { &self.sub_rows } else { &self.main.rows };
+        MenuAction::Command(self.ctrl, rows[i].id)
+    }
+
+    fn on_key(&mut self, vk: u16) -> MenuAction {
+        let in_sub = self.kb_sub && self.sub.is_some();
+        let panel = if in_sub { self.sub.as_ref().unwrap() } else { &self.main };
+        let hovered = panel.hovered;
+        if vk == VK_ESCAPE.0 {
+            if self.sub.is_some() {
+                self.close_sub();
+                return MenuAction::None;
+            }
+            return MenuAction::Close;
+        }
+        if vk == VK_DOWN.0 || vk == VK_UP.0 {
+            let next = panel.step(if vk == VK_DOWN.0 { 1 } else { -1 });
+            self.set_hover(in_sub, next);
+        } else if vk == VK_RIGHT.0 && !in_sub {
+            if let Some(i) = hovered.filter(|&i| self.main.rows[i].submenu) {
+                self.open_sub(i, true);
+            }
+        } else if vk == VK_LEFT.0 && in_sub {
+            self.close_sub();
+        } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
+            let Some(i) = hovered else {
+                return MenuAction::None;
+            };
+            if !in_sub && self.main.rows[i].submenu {
+                self.open_sub(i, true);
+            } else {
+                let rows = if in_sub { &self.sub_rows } else { &self.main.rows };
+                return MenuAction::Command(self.ctrl, rows[i].id);
+            }
+        }
+        MenuAction::None
+    }
+}
+
+thread_local! {
+    static MENU: RefCell<Option<MenuState>> = const { RefCell::new(None) };
+    static MENU_HWNDS: Cell<Option<(HWND, HWND)>> = const { Cell::new(None) };
+}
+
+/// None on re-entry (Show/SetWindowPos inside a state call can send messages back to the menu).
+fn with_menu<R>(f: impl FnOnce(&mut MenuState) -> R) -> Option<R> {
+    MENU.with(|c| c.try_borrow_mut().ok().and_then(|mut s| s.as_mut().map(f)))
+}
+
+fn close_menus() {
+    let hwnds = MENU.with(|c| {
+        c.try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.take())
+            .map(|s| (s.main.hwnd, s.sub.map(|p| p.hwnd)))
+    });
+    if let Some((main, sub)) = hwnds {
+        unsafe {
+            if let Some(h) = sub {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            let _ = ShowWindow(main, SW_HIDE);
+        }
+    }
+}
+
+fn run_menu_action(action: Option<MenuAction>) {
+    match action {
+        Some(MenuAction::Close) => close_menus(),
+        Some(MenuAction::Command(ctrl, id)) => {
+            close_menus();
+            unsafe {
+                let _ = PostMessageW(Some(ctrl), WM_COMMAND, WPARAM(id), LPARAM(0));
+            }
+        }
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    match msg {
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+            with_menu(|st| st.on_mouse_move(hwnd, x, y));
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            with_menu(|st| st.on_mouse_leave(hwnd));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            run_menu_action(with_menu(|st| st.on_click(hwnd, x, y)));
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            run_menu_action(with_menu(|st| st.on_key(wparam.0 as u16)));
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (wparam.0 as u32 & 0xFFFF) == WA_INACTIVE {
+                close_menus();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Creates the two menu windows on first use (main menu, and a never-activated submenu).
+fn menu_windows() -> Option<(HWND, HWND)> {
+    if let Some(h) = MENU_HWNDS.with(|c| c.get()) {
+        return Some(h);
+    }
+    unsafe {
+        let hinstance = GetModuleHandleW(None).ok()?;
+        let cls = WNDCLASSW {
+            lpfnWndProc: Some(menu_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: w!("WinControlMenu"),
+            ..Default::default()
         };
-        let _ = AppendMenuW(menu, drag_flags, IDM_TOGGLE_DRAG, drag_text);
-
-        let hover_flags = if cfg.hover_maximize_enabled {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
+        RegisterClassW(&cls);
+        let make = |ex: WINDOW_EX_STYLE| {
+            CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | ex,
+                w!("WinControlMenu"),
+                w!("WinControl"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                Some(hinstance.into()),
+                None,
+            )
+            .ok()
         };
-        let _ = AppendMenuW(
-            menu,
-            hover_flags,
-            IDM_TOGGLE_HOVER,
-            w!("Snap Layouts on Maximize Hover"),
-        );
+        let pair = (make(WINDOW_EX_STYLE(0))?, make(WS_EX_NOACTIVATE)?);
+        MENU_HWNDS.with(|c| c.set(Some(pair)));
+        Some(pair)
+    }
+}
 
-        let assist_flags = if cfg.snap_assist_enabled {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING | MF_UNCHECKED
-        };
-        let _ = AppendMenuW(
-            menu,
-            assist_flags,
-            IDM_TOGGLE_ASSIST,
-            w!("Snap Assist (Fill Remaining Zones)"),
-        );
-
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, IDM_OPEN_CONFIG, w!("Edit config.json..."));
-        let _ = AppendMenuW(menu, MF_STRING, IDM_RELOAD_CONFIG, w!("Reload Config"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT, w!("Exit WinControl"));
-
-        let mut pt = POINT::default();
+pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
+    close_menus();
+    let Some((main_hwnd, sub_hwnd)) = menu_windows() else {
+        return;
+    };
+    let mut pt = POINT::default();
+    unsafe {
         let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = TrackPopupMenu(
-            menu,
-            TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RIGHTBUTTON,
-            pt.x,
-            pt.y,
-            None,
-            hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
+    }
+    let Some(monitor) = monitor_from_point(pt.x, pt.y) else {
+        return;
+    };
+
+    let check = |id: usize, label: &str, on: bool| {
+        let mut r = MenuRow::item(id, label, "", MenuIcon::None);
+        r.checked = on;
+        r
+    };
+    let mut open = MenuRow::item(IDM_OPEN_PICKER, "Open snap layouts", &cfg.hotkey, MenuIcon::Layout);
+    open.bold = true;
+    let mut undo = MenuRow::item(IDM_UNDO_SNAP, "Undo last snap", "Ctrl+Alt+U", MenuIcon::Undo);
+    undo.enabled = can_undo;
+    let active = cfg
+        .layouts
+        .iter()
+        .find(|l| l.id == cfg.drag_snap_layout_id)
+        .map_or("", |l| l.name.as_str());
+    let mut drag_layout = MenuRow::item(0, "Drag layout", active, MenuIcon::None);
+    drag_layout.submenu = true;
+    let drag_label = if cfg.drag_snap_require_shift { "Snap while Shift-dragging" } else { "Snap while dragging" };
+    let rows = vec![
+        open,
+        undo,
+        MenuRow::separator(),
+        drag_layout,
+        check(IDM_TOGGLE_DRAG, drag_label, cfg.drag_snap_enabled),
+        check(IDM_TOGGLE_HOVER, "Show layouts on Maximize hover", cfg.hover_maximize_enabled),
+        check(IDM_TOGGLE_ASSIST, "Suggest windows after snapping", cfg.snap_assist_enabled),
+        MenuRow::separator(),
+        MenuRow::item(IDM_OPEN_CONFIG, "Edit settings file", "", MenuIcon::File),
+        MenuRow::item(IDM_RELOAD_CONFIG, "Reload settings", "", MenuIcon::Reload),
+        MenuRow::separator(),
+        MenuRow::item(IDM_EXIT, "Exit WinControl", "", MenuIcon::None),
+    ];
+    let sub_rows = cfg
+        .layouts
+        .iter()
+        .enumerate()
+        .map(|(idx, l)| check(IDM_LAYOUT_BASE + idx, &l.name, l.id == cfg.drag_snap_layout_id))
+        .map(|mut r| {
+            r.value = format!("{} zones", cfg.layouts[r.id - IDM_LAYOUT_BASE].zones.len());
+            r
+        })
+        .collect();
+
+    let geom = compute_menu_geometry(&monitor, &rows, 316.0, MenuAnchor::AboveLeftOf(pt.x, pt.y));
+    let r = geom.screen_rect;
+    let main = MenuPanel { hwnd: main_hwnd, rows, geom, hovered: None };
+    main.paint(&monitor);
+    let state = MenuState { ctrl: hwnd, monitor, main, sub_hwnd, sub_rows, sub: None, kb_sub: false };
+    if MENU.with(|c| c.try_borrow_mut().map(|mut s| *s = Some(state)).is_err()) {
+        return;
+    }
+    unsafe {
+        let _ = SetWindowPos(main_hwnd, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW);
+        let _ = SetForegroundWindow(main_hwnd);
     }
 }
 
