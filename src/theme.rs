@@ -21,7 +21,6 @@ pub struct Palette {
     pub key: u32,
     pub key_stroke: u32,
     pub button: u32,
-    pub button_hover: u32,
     pub overlay_stroke: u32,
 }
 
@@ -42,7 +41,6 @@ impl Palette {
                 key: 0x0FFFFFFF,
                 key_stroke: 0x2EFFFFFF,
                 button: 0xFF373737,
-                button_hover: 0xFF3D3D3D,
                 overlay_stroke: 0x1FFFFFFF,
             }
         } else {
@@ -60,7 +58,6 @@ impl Palette {
                 key: 0xFFFFFFFF,
                 key_stroke: 0x29000000,
                 button: 0xFFFFFFFF,
-                button_hover: 0xFFF6F6F6,
                 overlay_stroke: 0x1A000000,
             }
         }

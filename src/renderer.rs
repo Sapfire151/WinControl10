@@ -484,14 +484,16 @@ impl LayeredCanvas {
     }
 
     pub fn present(&self, hwnd: HWND, screen_x: i32, screen_y: i32) {
+        // Mid-transition panels sit offset and translucent (anim::show / anim::hide).
+        let (x, y, alpha) = crate::anim::placement(hwnd, screen_x, screen_y);
         unsafe {
-            let pt_dst = POINT { x: screen_x, y: screen_y };
+            let pt_dst = POINT { x, y };
             let pt_src = POINT { x: 0, y: 0 };
             let sz = SIZE { cx: self.width, cy: self.height };
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(
@@ -558,6 +560,8 @@ fn zone_name(z: &NormZone) -> String {
 
 /// Renders the full-monitor zone overlay. `show_all_zones` = Drag-to-Snap (all zones plus the
 /// status pill); otherwise only the hovered zone is shown (picker / Snap Assist preview).
+/// `highlight` is the hovered zone's current (morphing) rect, local to the work area.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_zone_overlay(
     hwnd: HWND,
     monitor: &MonitorInfo,
@@ -565,6 +569,7 @@ pub fn paint_zone_overlay(
     gap_px: i32,
     outer_margin_px: i32,
     hovered_zone: Option<usize>,
+    highlight: Option<RectI32>,
     show_all_zones: bool,
 ) -> Result<(), String> {
     let pal = theme::current();
@@ -578,22 +583,17 @@ pub fn paint_zone_overlay(
     let r = 8.0 * s;
     let ring = |z: &RectI32| RectI32::new(z.left - 1, z.top - 1, z.right + 1, z.bottom + 1);
 
-    for (idx, z) in zones.iter().enumerate() {
-        let active = hovered_zone == Some(idx);
-        if !show_all_zones && !active {
-            continue;
-        }
-        canvas.draw_round_rect(ring(z), r + 1.0, None, Some((OVERLAY_ZONE_RING, 1.0)));
-        if active {
-            canvas.draw_round_rect(*z, r, Some(pal.accent_tint()), Some((pal.accent, 2.0)));
-        } else {
+    if show_all_zones {
+        for z in &zones {
+            canvas.draw_round_rect(ring(z), r + 1.0, None, Some((OVERLAY_ZONE_RING, 1.0)));
             canvas.draw_round_rect(*z, r, Some(OVERLAY_ZONE_FILL), Some((OVERLAY_ZONE_STROKE, 1.0)));
         }
     }
-
-    if show_all_zones {
-        if let (Some(idx), Some(z)) = (hovered_zone, hovered_zone.and_then(|i| zones.get(i))) {
-            let name = layout.zones.get(idx).map(zone_name).unwrap_or_default();
+    if let Some(z) = highlight {
+        canvas.draw_round_rect(ring(&z), r + 1.0, None, Some((OVERLAY_ZONE_RING, 1.0)));
+        canvas.draw_round_rect(z, r, Some(pal.accent_tint()), Some((pal.accent, 2.0)));
+        if show_all_zones {
+            let name = hovered_zone.and_then(|i| layout.zones.get(i)).map(zone_name).unwrap_or_default();
             draw_drag_pill(&canvas, monitor, &pal, z.center().0, &name);
         }
     }
@@ -732,7 +732,8 @@ pub fn paint_picker(
     monitor: &MonitorInfo,
     layouts: &[Layout],
     target_title: &str,
-    hovered: Option<(usize, usize)>,
+    tile_highlight: Option<RectI32>,
+    zone_highlight: Option<RectI32>,
     geom: &PickerGeometry,
 ) -> Result<(), String> {
     let pal = theme::current();
@@ -753,10 +754,10 @@ pub fn paint_picker(
         canvas.draw_text(name, RectI32::new(name_left, y0, panel.right - p(16.), y1), 12.0 * s, false, pal.text2, Align::Right);
     }
 
+    if let Some(t) = tile_highlight {
+        canvas.draw_round_rect(t, 6.0 * s, Some(pal.hover_tile), None);
+    }
     for (li, tile) in geom.tiles.iter().enumerate() {
-        if hovered.is_some_and(|(l, _)| l == li) {
-            canvas.draw_round_rect(*tile, 6.0 * s, Some(pal.hover_tile), None);
-        }
         if !geom.compact {
             let y = tile.bottom - p(6.) - p(18.);
             let mut x = tile.left + p(8.);
@@ -769,12 +770,10 @@ pub fn paint_picker(
     }
 
     for hit in &geom.zone_hits {
-        let (fill, stroke) = if hovered == Some((hit.layout_idx, hit.zone_idx)) {
-            (pal.accent, pal.accent)
-        } else {
-            (pal.zone, pal.zone_stroke)
-        };
-        canvas.draw_round_rect(hit.local_rect, 3.0 * s, Some(fill), Some((stroke, 1.0)));
+        canvas.draw_round_rect(hit.local_rect, 3.0 * s, Some(pal.zone), Some((pal.zone_stroke, 1.0)));
+    }
+    if let Some(z) = zone_highlight {
+        canvas.draw_round_rect(z, 3.0 * s, Some(pal.accent), Some((pal.accent, 1.0)));
     }
 
     if !geom.compact {
@@ -833,7 +832,8 @@ pub fn compute_assist_geometry(
     (RectI32::new(left, top, left + win_w, top + win_h), hits, leave)
 }
 
-/// `hovered_idx == Some(hits.len())` is the "Leave empty" button. `space` = (this space, total).
+/// `highlight` = the hover highlight's current (morphing) rect over a row or the "Leave empty"
+/// button. `space` = (this space, total).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_snap_assist(
     hwnd: HWND,
@@ -842,7 +842,7 @@ pub fn paint_snap_assist(
     windows: &[WindowEntry],
     hits: &[AssistItemHit],
     leave: RectI32,
-    hovered_idx: Option<usize>,
+    highlight: Option<RectI32>,
     space: (usize, usize),
 ) -> Result<(), String> {
     let pal = theme::current();
@@ -861,11 +861,16 @@ pub fn paint_snap_assist(
     let caption = format!("Space {} of {}", space.0, space.1);
     canvas.draw_text(&caption, RectI32::new(tx, ty + p(21.), panel.right - p(16.), ty + p(37.)), 12.0 * s, false, pal.text2, Align::Left);
 
+    // Button face first so the translucent highlight can glide over it as well as the rows.
+    let divider_y = leave.top - p(8.) - 1;
+    canvas.draw_hline(panel.left + p(8.), panel.right - p(8.), divider_y, pal.stroke, 1.0);
+    canvas.draw_round_rect(leave, 4.0 * s, Some(pal.button), Some((pal.stroke, 1.0)));
+    if let Some(r) = highlight {
+        canvas.draw_round_rect(r, 4.0 * s, Some(pal.hover_row), None);
+    }
+
     for (idx, hit) in hits.iter().enumerate() {
         let r = hit.local_rect;
-        if hovered_idx == Some(idx) {
-            canvas.draw_round_rect(r, 4.0 * s, Some(pal.hover_row), None);
-        }
         let icon = p(20.);
         let iy = r.top + (r.height() - icon) / 2;
         if let Some(win) = windows.get(idx) {
@@ -880,10 +885,6 @@ pub fn paint_snap_assist(
         canvas.draw_text(title, RectI32::new(title_left, r.top, kx - p(12.), r.bottom), 13.0 * s, false, pal.text, Align::Left);
     }
 
-    let divider_y = leave.top - p(8.) - 1;
-    canvas.draw_hline(panel.left + p(8.), panel.right - p(8.), divider_y, pal.stroke, 1.0);
-    let face = if hovered_idx == Some(hits.len()) { pal.button_hover } else { pal.button };
-    canvas.draw_round_rect(leave, 4.0 * s, Some(face), Some((pal.stroke, 1.0)));
     canvas.draw_text("Leave empty", leave, 13.0 * s, false, pal.text, Align::Center);
     let kw = canvas.keycap_width("Esc", s, 4.0);
     canvas.draw_keycap(leave.left - p(8.) - kw, leave.top + (leave.height() - p(18.)) / 2, p(18.), "Esc", &pal, s, 4.0);
@@ -985,21 +986,22 @@ pub fn compute_menu_geometry(monitor: &MonitorInfo, rows: &[MenuRow], width: f32
     }
 }
 
-pub fn paint_menu(hwnd: HWND, monitor: &MonitorInfo, geom: &MenuGeometry, rows: &[MenuRow], hovered: Option<usize>) -> Result<(), String> {
+/// `highlight` = the hover highlight's current (morphing) rect.
+pub fn paint_menu(hwnd: HWND, monitor: &MonitorInfo, geom: &MenuGeometry, rows: &[MenuRow], highlight: Option<RectI32>) -> Result<(), String> {
     let pal = theme::current();
     let s = monitor.dpi_scale;
     let p = |v: f32| px(monitor, v);
     let canvas = LayeredCanvas::new(geom.screen_rect.width(), geom.screen_rect.height())?;
     canvas.clear(0x00000000);
     draw_surface(&canvas, geom.panel, &pal, s, SHADOW_MENU);
+    if let Some(r) = highlight {
+        canvas.draw_round_rect(r, 4.0 * s, Some(pal.hover_row), None);
+    }
 
-    for (i, (row, r)) in rows.iter().zip(geom.items.iter()).enumerate() {
+    for (row, r) in rows.iter().zip(geom.items.iter()) {
         if row.is_separator() {
             canvas.draw_hline(r.left, r.right, r.top + p(4.), pal.stroke, 1.0);
             continue;
-        }
-        if hovered == Some(i) && row.enabled {
-            canvas.draw_round_rect(*r, 4.0 * s, Some(pal.hover_row), None);
         }
         let color = if row.enabled { pal.text } else { pal.text_disabled };
         let ix = (r.left + p(10.)) as f32;

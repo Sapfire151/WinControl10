@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
-    ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HTMAXBUTTON, HWND_TOP,
+    ShowWindow, WindowFromPoint, GA_ROOT, SET_WINDOW_POS_FLAGS, GWL_EXSTYLE, GWL_STYLE, HTMAXBUTTON, HWND_TOP,
     SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WM_NCHITTEST, WS_CHILD,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
@@ -224,9 +224,8 @@ pub fn snap_window_to_rect(hwnd_val: isize, target: RectI32, activate: bool) -> 
             return Err("Target window no longer exists".to_string());
         }
 
-        let mut prev = RECT::default();
-        let _ = GetWindowRect(hwnd, &mut prev);
-        let prev_rect = RectI32::new(prev.left, prev.top, prev.right, prev.bottom);
+        // Mid-glide, undo should return to where it was heading, not to a frame of the animation.
+        let prev_rect = crate::anim::window_target(hwnd).unwrap_or_else(|| window_rect(hwnd));
 
         if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -245,8 +244,7 @@ pub fn snap_window_to_rect(hwnd_val: isize, target: RectI32, activate: bool) -> 
         };
         let insert_after = if activate { Some(HWND_TOP) } else { None };
 
-        SetWindowPos(hwnd, insert_after, x, y, w, h, flags)
-            .map_err(|e| format!("SetWindowPos failed: {e}"))?;
+        glide(hwnd, insert_after, RectI32::new(x, y, x + w, y + h), flags)?;
 
         if activate {
             let _ = SetForegroundWindow(hwnd);
@@ -264,17 +262,27 @@ pub fn restore_window_rect(hwnd_val: isize, rect: RectI32) -> Result<(), String>
         if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        SetWindowPos(
-            hwnd,
-            None,
-            rect.left,
-            rect.top,
-            rect.width().max(100),
-            rect.height().max(80),
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        )
-        .map_err(|e| format!("SetWindowPos restore failed: {e}"))
+        let to = RectI32::new(rect.left, rect.top, rect.left + rect.width().max(100), rect.top + rect.height().max(80));
+        glide(hwnd, None, to, SWP_NOZORDER | SWP_NOACTIVATE)
     }
+}
+
+fn window_rect(hwnd: HWND) -> RectI32 {
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut rc);
+    }
+    RectI32::new(rc.left, rc.top, rc.right, rc.bottom)
+}
+
+/// Springs `hwnd` from where it is to outer rect `to`. A zero-distance SetWindowPos first applies
+/// the z-order and reports failures (e.g. an elevated window) before any animation starts.
+fn glide(hwnd: HWND, insert_after: Option<HWND>, to: RectI32, flags: SET_WINDOW_POS_FLAGS) -> Result<(), String> {
+    let from = window_rect(hwnd);
+    unsafe { SetWindowPos(hwnd, insert_after, from.left, from.top, from.width(), from.height(), flags) }
+        .map_err(|e| format!("SetWindowPos failed: {e}"))?;
+    crate::anim::move_window(hwnd, from, to);
+    Ok(())
 }
 
 /// The window's small icon, or 0. Borrowed from the window/class: never destroy it.

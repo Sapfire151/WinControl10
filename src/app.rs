@@ -1,3 +1,4 @@
+use crate::anim::{self, Highlight};
 use crate::config::{
     config_file_path, load_or_create_config, parse_hotkey, save_config, AppConfig,
 };
@@ -31,9 +32,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_COMMAND, WM_DESTROY,
+    TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_MOVESIZEEND,
+    EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_COMMAND, WM_DESTROY,
     WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -70,6 +71,8 @@ struct PickerSession {
     monitor: MonitorInfo,
     geom: PickerGeometry,
     hovered: Option<(usize, usize)>,
+    tile_hl: Highlight,
+    zone_hl: Highlight,
     /// Opened by hovering a maximize button: not focused, closes when the cursor leaves.
     hover_mode: bool,
 }
@@ -86,9 +89,16 @@ struct AssistSession {
     /// "Leave empty" button; `hovered_idx == Some(hits.len())` means it is hovered.
     leave: RectI32,
     hovered_idx: Option<usize>,
+    hl: Highlight,
 }
 
 impl AssistSession {
+    fn hover(&mut self, idx: Option<usize>) {
+        self.hovered_idx = idx;
+        let rect = idx.map(|i| self.hits.get(i).map_or(self.leave, |h| h.local_rect));
+        self.hl.to(rect);
+    }
+
     fn paint(&self, hwnd: HWND) {
         let space = (self.filled_zones.len() + 1, self.zone_rects.len());
         let _ = paint_snap_assist(
@@ -98,10 +108,19 @@ impl AssistSession {
             &self.candidates,
             &self.hits,
             self.leave,
-            self.hovered_idx,
+            self.hl.rect(),
             space,
         );
     }
+}
+
+/// What the zone overlay shows; `hl` is the hovered zone's morphing highlight.
+struct ZoneView {
+    monitor: MonitorInfo,
+    layout: Layout,
+    hovered: Option<usize>,
+    show_all: bool,
+    hl: Highlight,
 }
 
 enum OverlayMode {
@@ -117,6 +136,7 @@ struct AppState {
     hwnd_zone: HWND,
     hwnd_picker: HWND,
     drag: Option<DragSession>,
+    zone: Option<ZoneView>,
     mode: OverlayMode,
     undo_stack: Vec<(isize, RectI32)>,
     /// Window whose maximize button the cursor is resting on, and since when.
@@ -138,6 +158,11 @@ fn with_state<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
     })
 }
 
+/// One animation frame for the picker, Snap Assist and zone overlay (called by `anim`).
+pub fn tick_animations(dt: f32) -> bool {
+    with_state(|st| st.tick(dt)).unwrap_or(false)
+}
+
 fn cursor_pos() -> (i32, i32) {
     let mut pt = POINT::default();
     unsafe {
@@ -151,33 +176,112 @@ fn is_key_down(vk: u16) -> bool {
 }
 
 impl AppState {
-    fn hide_zone_overlay(&self) {
-        unsafe {
-            let _ = ShowWindow(self.hwnd_zone, SW_HIDE);
-        }
+    fn hide_zone_overlay(&mut self) {
+        self.zone = None;
+        anim::hide(self.hwnd_zone);
     }
 
     fn close_all_overlays(&mut self) {
         self.mode = OverlayMode::Closed;
         self.hide_zone_overlay();
+        anim::hide(self.hwnd_picker);
+    }
+
+    /// Shows `layout`'s zones; on the same monitor the hovered-zone highlight morphs from where it was.
+    fn show_zones(&mut self, monitor: MonitorInfo, layout: Layout, hovered: Option<usize>, show_all: bool) {
+        let wa = monitor.work_area;
+        let rects = compute_zone_rects(
+            RectI32::new(0, 0, wa.width(), wa.height()),
+            &layout,
+            monitor.scale_px(self.config.outer_margin_px),
+            monitor.scale_px(self.config.gap_px),
+        );
+        let mut hl = match self.zone.take() {
+            Some(z) if z.monitor.hmonitor == monitor.hmonitor => z.hl,
+            _ => Highlight::default(),
+        };
+        hl.to(hovered.and_then(|i| rects.get(i).copied()));
+        self.zone = Some(ZoneView { monitor, layout, hovered, show_all, hl });
+        anim::show(self.hwnd_zone, 0);
+        self.paint_zones();
         unsafe {
-            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
+            let _ = SetWindowPos(
+                self.hwnd_zone,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
         }
     }
 
-    fn show_single_zone_preview(&self, monitor: &MonitorInfo, layout: &Layout, zone_idx: usize) {
-        let _ = paint_zone_overlay(
-            self.hwnd_zone,
-            monitor,
-            layout,
-            self.config.gap_px,
-            self.config.outer_margin_px,
-            Some(zone_idx),
-            false,
-        );
-        unsafe {
-            let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
+    fn paint_zones(&self) {
+        if let Some(z) = &self.zone {
+            let _ = paint_zone_overlay(
+                self.hwnd_zone,
+                &z.monitor,
+                &z.layout,
+                self.config.gap_px,
+                self.config.outer_margin_px,
+                z.hovered,
+                z.hl.rect(),
+                z.show_all,
+            );
         }
+    }
+
+    fn paint_panel(&self) {
+        match &self.mode {
+            OverlayMode::Picker(s) => {
+                let _ = paint_picker(
+                    self.hwnd_picker,
+                    &s.monitor,
+                    &self.config.layouts,
+                    &s.target_title,
+                    s.tile_hl.rect(),
+                    s.zone_hl.rect(),
+                    &s.geom,
+                );
+            }
+            OverlayMode::Assist(s) => s.paint(self.hwnd_picker),
+            OverlayMode::Closed => {}
+        }
+    }
+
+    /// Moves the picker's hover (tile + zone highlights morph to it) and previews that zone.
+    fn set_picker_hover(&mut self, next: Option<(usize, usize)>) {
+        let OverlayMode::Picker(s) = &mut self.mode else {
+            return;
+        };
+        s.hovered = next;
+        s.tile_hl.to(next.and_then(|(li, _)| s.geom.tiles.get(li).copied()));
+        let zone = next.and_then(|h| s.geom.zone_hits.iter().find(|z| (z.layout_idx, z.zone_idx) == h));
+        s.zone_hl.to(zone.map(|z| z.local_rect));
+        let monitor = s.monitor.clone();
+        self.paint_panel();
+        match next.and_then(|(li, zi)| Some((self.config.layouts.get(li)?.clone(), zi))) {
+            Some((layout, zi)) => self.show_zones(monitor, layout, Some(zi), false),
+            None => self.hide_zone_overlay(),
+        }
+    }
+
+    /// One animation frame: steps every highlight and repaints what moved.
+    fn tick(&mut self, dt: f32) -> bool {
+        let zones = self.zone.as_mut().is_some_and(|z| z.hl.step(dt));
+        if zones {
+            self.paint_zones();
+        }
+        let panel = match &mut self.mode {
+            OverlayMode::Picker(s) => s.tile_hl.step(dt) | s.zone_hl.step(dt),
+            OverlayMode::Assist(s) => s.hl.step(dt),
+            OverlayMode::Closed => false,
+        };
+        if panel {
+            self.paint_panel();
+        }
+        zones || panel
     }
 
     fn snap_and_record(&mut self, hwnd: isize, target_rect: RectI32, activate: bool) -> bool {
@@ -261,50 +365,36 @@ impl AppState {
             geom.zone_hits.first().map(|h| (h.layout_idx, h.zone_idx))
         };
 
-        if let Some((li, zi)) = hovered {
-            if let Some(layout) = self.config.layouts.get(li) {
-                self.show_single_zone_preview(&monitor, layout, zi);
-            }
-        }
-
-        let _ = paint_picker(
-            self.hwnd_picker,
-            &monitor,
-            &self.config.layouts,
-            &target_title,
-            hovered,
-            &geom,
-        );
-
-        unsafe {
-            let _ = SetWindowPos(
-                self.hwnd_picker,
-                Some(HWND_TOPMOST),
-                geom.screen_rect.left,
-                geom.screen_rect.top,
-                geom.screen_rect.width(),
-                geom.screen_rect.height(),
-                if hover_mode {
-                    SWP_SHOWWINDOW | SWP_NOACTIVATE
-                } else {
-                    SWP_SHOWWINDOW
-                },
-            );
-            if !hover_mode {
-                let _ = SetForegroundWindow(self.hwnd_picker);
-            }
-        }
-
         self.hover = None;
         self.hover_left_at = None;
+        anim::show(self.hwnd_picker, monitor.scale_px(8));
         self.mode = OverlayMode::Picker(PickerSession {
             target_hwnd,
             target_title,
             monitor,
             geom,
-            hovered,
+            hovered: None,
+            tile_hl: Highlight::default(),
+            zone_hl: Highlight::default(),
             hover_mode,
         });
+        self.set_picker_hover(hovered);
+
+        unsafe {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+            let _ = SetWindowPos(
+                self.hwnd_picker,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                if hover_mode { flags | SWP_NOACTIVATE } else { flags },
+            );
+            if !hover_mode {
+                let _ = SetForegroundWindow(self.hwnd_picker);
+            }
+        }
     }
 
     /// Whether this tick needs a maximize-button hit test (done by the caller, outside the borrow).
@@ -374,16 +464,16 @@ impl AppState {
             return;
         };
 
-        self.hide_zone_overlay();
-        unsafe {
-            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
-        }
+        // The zone overlay stays up: Snap Assist morphs its highlight on to the next empty zone.
+        anim::hide(self.hwnd_picker);
         self.snap_and_record(session.target_hwnd, target_rect, true);
 
         if self.config.snap_assist_enabled && layout.zones.len() > 1 {
             let filled = vec![zone_idx];
             let used = vec![session.target_hwnd];
             self.open_snap_assist(monitor, layout, zone_rects, filled, used);
+        } else {
+            self.hide_zone_overlay();
         }
     }
 
@@ -414,8 +504,9 @@ impl AppState {
 
         let target_zone = zone_rects[next_idx];
         let (screen_rect, hits, leave) = compute_assist_geometry(&monitor, target_zone, &candidates);
-        self.show_single_zone_preview(&monitor, &layout, next_idx);
-        let session = AssistSession {
+        self.show_zones(monitor.clone(), layout.clone(), Some(next_idx), false);
+        let slide = monitor.scale_px(8);
+        let mut session = AssistSession {
             monitor,
             layout,
             zone_rects,
@@ -425,24 +516,26 @@ impl AppState {
             screen_rect,
             hits,
             leave,
-            hovered_idx: Some(0),
+            hovered_idx: None,
+            hl: Highlight::default(),
         };
-        session.paint(self.hwnd_picker);
+        session.hover(Some(0));
+        anim::show(self.hwnd_picker, slide);
+        self.mode = OverlayMode::Assist(session);
+        self.paint_panel();
 
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd_picker,
                 Some(HWND_TOPMOST),
-                screen_rect.left,
-                screen_rect.top,
-                screen_rect.width(),
-                screen_rect.height(),
-                SWP_SHOWWINDOW,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
             );
             let _ = SetForegroundWindow(self.hwnd_picker);
         }
-
-        self.mode = OverlayMode::Assist(session);
     }
 
     fn commit_assist_selection(&mut self, item_idx: usize) {
@@ -464,10 +557,8 @@ impl AppState {
         };
 
         let rect = session.zone_rects[next_idx];
-        self.hide_zone_overlay();
-        unsafe {
-            let _ = ShowWindow(self.hwnd_picker, SW_HIDE);
-        }
+        // Hidden and reshown in one go: the panel springs in afresh over the next zone.
+        anim::hide(self.hwnd_picker);
         self.snap_and_record(win.hwnd, rect, true);
 
         session.filled_zones.push(next_idx);
@@ -491,33 +582,7 @@ impl AppState {
                     .find(|h| h.local_rect.contains(local_x, local_y))
                     .map(|h| (h.layout_idx, h.zone_idx));
                 if next != session.hovered {
-                    session.hovered = next;
-                    let _ = paint_picker(
-                        self.hwnd_picker,
-                        &session.monitor,
-                        &self.config.layouts,
-                        &session.target_title,
-                        session.hovered,
-                        &session.geom,
-                    );
-                    if let Some((li, zi)) = session.hovered {
-                        if let Some(layout) = self.config.layouts.get(li) {
-                            let _ = paint_zone_overlay(
-                                self.hwnd_zone,
-                                &session.monitor,
-                                layout,
-                                self.config.gap_px,
-                                self.config.outer_margin_px,
-                                Some(zi),
-                                false,
-                            );
-                            unsafe {
-                                let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
-                            }
-                        }
-                    } else {
-                        self.hide_zone_overlay();
-                    }
+                    self.set_picker_hover(next);
                 }
             }
             OverlayMode::Assist(session) => {
@@ -527,7 +592,7 @@ impl AppState {
                     .position(|h| h.local_rect.contains(local_x, local_y))
                     .or_else(|| session.leave.contains(local_x, local_y).then_some(session.hits.len()));
                 if next != session.hovered_idx {
-                    session.hovered_idx = next;
+                    session.hover(next);
                     session.paint(self.hwnd_picker);
                 }
             }
@@ -582,29 +647,7 @@ impl AppState {
                 if (b'1' as u16..=b'9' as u16).contains(&vk) {
                     let target_layout = (vk - b'1' as u16) as usize;
                     if target_layout < self.config.layouts.len() {
-                        session.hovered = Some((target_layout, 0));
-                        let _ = paint_picker(
-                            self.hwnd_picker,
-                            &session.monitor,
-                            &self.config.layouts,
-                            &session.target_title,
-                            session.hovered,
-                            &session.geom,
-                        );
-                        if let Some(layout) = self.config.layouts.get(target_layout) {
-                            let _ = paint_zone_overlay(
-                                self.hwnd_zone,
-                                &session.monitor,
-                                layout,
-                                self.config.gap_px,
-                                self.config.outer_margin_px,
-                                Some(0),
-                                false,
-                            );
-                            unsafe {
-                                let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
-                            }
-                        }
+                        self.set_picker_hover(Some((target_layout, 0)));
                     }
                     return;
                 }
@@ -629,29 +672,8 @@ impl AppState {
                 };
 
                 let next_hit = &session.geom.zone_hits[next_pos];
-                session.hovered = Some((next_hit.layout_idx, next_hit.zone_idx));
-                let _ = paint_picker(
-                    self.hwnd_picker,
-                    &session.monitor,
-                    &self.config.layouts,
-                    &session.target_title,
-                    session.hovered,
-                    &session.geom,
-                );
-                if let Some(layout) = self.config.layouts.get(next_hit.layout_idx) {
-                    let _ = paint_zone_overlay(
-                        self.hwnd_zone,
-                        &session.monitor,
-                        layout,
-                        self.config.gap_px,
-                        self.config.outer_margin_px,
-                        Some(next_hit.zone_idx),
-                        false,
-                    );
-                    unsafe {
-                        let _ = ShowWindow(self.hwnd_zone, SW_SHOWNA);
-                    }
-                }
+                let next = Some((next_hit.layout_idx, next_hit.zone_idx));
+                self.set_picker_hover(next);
             }
             OverlayMode::Assist(session) => {
                 let n = session.hits.len();
@@ -683,7 +705,7 @@ impl AppState {
                 } else {
                     return;
                 };
-                session.hovered_idx = Some(next);
+                session.hover(Some(next));
                 session.paint(self.hwnd_picker);
             }
             OverlayMode::Closed => {}
@@ -694,6 +716,8 @@ impl AppState {
         if !self.config.drag_snap_enabled || !is_snappable_window(hwnd_val) {
             return;
         }
+        // The user grabbed it: stop any glide still running on it.
+        anim::stop_window(HWND(hwnd_val as *mut _));
         self.drag = Some(DragSession {
             hwnd: hwnd_val,
             active_overlay: false,
@@ -761,26 +785,7 @@ impl AppState {
             .map_or(false, |d| d.last_render.as_ref() != Some(&key));
 
         if needs_paint {
-            let _ = paint_zone_overlay(
-                self.hwnd_zone,
-                &monitor,
-                &layout,
-                self.config.gap_px,
-                self.config.outer_margin_px,
-                hovered,
-                true,
-            );
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd_zone,
-                    Some(HWND_TOPMOST),
-                    monitor.work_area.left,
-                    monitor.work_area.top,
-                    monitor.work_area.width(),
-                    monitor.work_area.height(),
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
+            self.show_zones(monitor.clone(), layout, hovered, true);
         }
 
         if let Some(drag) = self.drag.as_mut() {
@@ -1120,6 +1125,7 @@ pub fn run_application() -> Result<(), String> {
                 hwnd_zone,
                 hwnd_picker,
                 drag: None,
+                zone: None,
                 mode: OverlayMode::Closed,
                 undo_stack: Vec::new(),
                 hover: None,

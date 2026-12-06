@@ -1,3 +1,4 @@
+use crate::anim::{self, Highlight};
 use crate::config::AppConfig;
 use crate::layout::RectI32;
 use crate::monitor::{monitor_from_point, MonitorInfo};
@@ -7,7 +8,6 @@ use std::mem::size_of;
 use std::path::Path;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
@@ -18,9 +18,10 @@ use windows::Win32::UI::Shell::{
     NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, GetCursorPos, LoadCursorW,
-    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, HICON,
-    HWND_TOPMOST, ICONINFO, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL,
+    CreateIconFromResourceEx, CreateWindowExW, DefWindowProcW, DestroyIcon, GetCursorPos, GetSystemMetrics,
+    LoadCursorW, LR_DEFAULTCOLOR, SM_CXSMICON, SM_CYSMICON,
+    PostMessageW, RegisterClassW, SetForegroundWindow, SetWindowPos, HICON,
+    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNORMAL,
     WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_COMMAND, WM_KEYDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -88,47 +89,12 @@ impl Drop for TrayIcon {
 
 /// Programmatically paints a crisp 32x32 ARGB Snap Layouts icon (no external .ico asset needed).
 fn create_snap_tray_icon() -> Result<HICON, String> {
-    const W: i32 = 32;
-    const H: i32 = 32;
-    let mut pixels = vec![0u32; (W * H) as usize];
-
-    let fill_rect = |buf: &mut [u32], x0: i32, y0: i32, x1: i32, y1: i32, color: u32| {
-        for y in y0.max(0)..y1.min(H) {
-            for x in x0.max(0)..x1.min(W) {
-                buf[(y * W + x) as usize] = color;
-            }
-        }
-    };
-
-    // Dark rounded-square plate
-    fill_rect(&mut pixels, 2, 2, 30, 30, 0xFF181A22);
-    // Border
-    fill_rect(&mut pixels, 2, 2, 30, 3, 0xFF475569);
-    fill_rect(&mut pixels, 2, 29, 30, 30, 0xFF475569);
-    fill_rect(&mut pixels, 2, 2, 3, 30, 0xFF475569);
-    fill_rect(&mut pixels, 29, 2, 30, 30, 0xFF475569);
-
-    // Snap layout tiles: left primary blue, two stacked right tiles
-    fill_rect(&mut pixels, 5, 5, 16, 27, 0xFF3B82F6);
-    fill_rect(&mut pixels, 18, 5, 27, 15, 0xFF93C5FD);
-    fill_rect(&mut pixels, 18, 17, 27, 27, 0xFFCBD5E1);
-
+    // Windows decodes PNG icon data natively (Vista+) and scales it to the tray's small-icon size.
+    static PNG: &[u8] = include_bytes!("icon/icon-512.png");
     unsafe {
-        let color_bmp = CreateBitmap(W, H, 1, 32, Some(pixels.as_ptr() as *const _));
-        let mask_bits = vec![0u8; (W * H / 8) as usize];
-        let mask_bmp = CreateBitmap(W, H, 1, 1, Some(mask_bits.as_ptr() as *const _));
-
-        let ii = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask_bmp,
-            hbmColor: color_bmp,
-        };
-        let res = CreateIconIndirect(&ii).map_err(|e| format!("CreateIconIndirect failed: {e}"));
-        let _ = DeleteObject(HGDIOBJ(color_bmp.0));
-        let _ = DeleteObject(HGDIOBJ(mask_bmp.0));
-        res
+        let (cx, cy) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        CreateIconFromResourceEx(PNG, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR)
+            .map_err(|e| format!("CreateIconFromResourceEx failed: {e}"))
     }
 }
 
@@ -141,11 +107,21 @@ struct MenuPanel {
     rows: Vec<MenuRow>,
     geom: MenuGeometry,
     hovered: Option<usize>,
+    hl: Highlight,
 }
 
 impl MenuPanel {
+    fn new(hwnd: HWND, rows: Vec<MenuRow>, geom: MenuGeometry) -> Self {
+        Self { hwnd, rows, geom, hovered: None, hl: Highlight::default() }
+    }
+
     fn paint(&self, monitor: &MonitorInfo) {
-        let _ = paint_menu(self.hwnd, monitor, &self.geom, &self.rows, self.hovered);
+        let _ = paint_menu(self.hwnd, monitor, &self.geom, &self.rows, self.hl.rect());
+    }
+
+    fn hover(&mut self, idx: Option<usize>) {
+        self.hovered = idx;
+        self.hl.to(idx.map(|i| self.geom.items[i]));
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
@@ -194,17 +170,18 @@ impl MenuState {
             let (ox, oy) = (self.main.geom.screen_rect.left, self.main.geom.screen_rect.top);
             let anchor = RectI32::new(item.left + ox, item.top + oy, item.right + ox, item.bottom + oy);
             let geom = compute_menu_geometry(&self.monitor, &self.sub_rows, 240.0, MenuAnchor::Beside(anchor));
-            let panel = MenuPanel { hwnd: self.sub_hwnd, rows: self.sub_rows.clone(), geom, hovered: None };
-            let r = panel.geom.screen_rect;
+            let panel = MenuPanel::new(self.sub_hwnd, self.sub_rows.clone(), geom);
+            anim::show(panel.hwnd, self.monitor.scale_px(8));
             panel.paint(&self.monitor);
             unsafe {
-                let _ = SetWindowPos(panel.hwnd, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW | SWP_NOACTIVATE);
+                let _ = SetWindowPos(panel.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE);
             }
             self.sub = Some(panel);
         }
         if from_keyboard {
             if let Some(sub) = self.sub.as_mut() {
-                sub.hovered = sub.rows.iter().position(|r| r.checked).or_else(|| sub.step(1));
+                let idx = sub.rows.iter().position(|r| r.checked).or_else(|| sub.step(1));
+                sub.hover(idx);
                 sub.paint(&self.monitor);
             }
             self.kb_sub = true;
@@ -213,9 +190,7 @@ impl MenuState {
 
     fn close_sub(&mut self) {
         if let Some(sub) = self.sub.take() {
-            unsafe {
-                let _ = ShowWindow(sub.hwnd, SW_HIDE);
-            }
+            anim::hide(sub.hwnd);
         }
         self.kb_sub = false;
     }
@@ -225,7 +200,7 @@ impl MenuState {
         let panel = if in_sub { self.sub.as_mut() } else { Some(&mut self.main) };
         if let Some(p) = panel {
             if p.hovered != idx {
-                p.hovered = idx;
+                p.hover(idx);
                 p.paint(monitor);
             }
         }
@@ -324,13 +299,23 @@ fn close_menus() {
             .map(|s| (s.main.hwnd, s.sub.map(|p| p.hwnd)))
     });
     if let Some((main, sub)) = hwnds {
-        unsafe {
-            if let Some(h) = sub {
-                let _ = ShowWindow(h, SW_HIDE);
-            }
-            let _ = ShowWindow(main, SW_HIDE);
-        }
+        sub.into_iter().chain([main]).for_each(anim::hide);
     }
+}
+
+/// One animation frame: steps the hover highlights and repaints what moved.
+pub fn tick_animations(dt: f32) -> bool {
+    with_menu(|st| {
+        let mut busy = false;
+        for p in std::iter::once(&mut st.main).chain(st.sub.as_mut()) {
+            if p.hl.step(dt) {
+                p.paint(&st.monitor);
+                busy = true;
+            }
+        }
+        busy
+    })
+    .unwrap_or(false)
 }
 
 fn run_menu_action(action: Option<MenuAction>) {
@@ -477,15 +462,15 @@ pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
         .collect();
 
     let geom = compute_menu_geometry(&monitor, &rows, 316.0, MenuAnchor::AboveLeftOf(pt.x, pt.y));
-    let r = geom.screen_rect;
-    let main = MenuPanel { hwnd: main_hwnd, rows, geom, hovered: None };
+    let main = MenuPanel::new(main_hwnd, rows, geom);
+    anim::show(main_hwnd, monitor.scale_px(8));
     main.paint(&monitor);
     let state = MenuState { ctrl: hwnd, monitor, main, sub_hwnd, sub_rows, sub: None, kb_sub: false };
     if MENU.with(|c| c.try_borrow_mut().map(|mut s| *s = Some(state)).is_err()) {
         return;
     }
     unsafe {
-        let _ = SetWindowPos(main_hwnd, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW);
+        let _ = SetWindowPos(main_hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(main_hwnd);
     }
 }
@@ -510,4 +495,26 @@ pub fn is_tray_left_click(lparam: isize) -> bool {
 
 pub fn is_tray_right_click(lparam: isize) -> bool {
     (lparam as u32 & 0xFFFF) == WM_RBUTTONUP
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{DeleteObject, GetObjectW, BITMAP, HGDIOBJ};
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    #[test]
+    fn tray_icon_loads_from_png_at_small_icon_size() {
+        let hicon = create_snap_tray_icon().unwrap();
+        unsafe {
+            let mut ii = ICONINFO::default();
+            GetIconInfo(hicon, &mut ii).unwrap();
+            let mut bm = BITMAP::default();
+            GetObjectW(HGDIOBJ(ii.hbmColor.0), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
+            assert_eq!(bm.bmWidth, GetSystemMetrics(SM_CXSMICON));
+            let _ = DeleteObject(HGDIOBJ(ii.hbmColor.0));
+            let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+            let _ = DestroyIcon(hicon);
+        }
+    }
 }
