@@ -6,6 +6,7 @@
         irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/install.ps1 | iex
     Downloads the latest release binary, copies it to %LOCALAPPDATA%\WinControl,
     registers it to run at Windows startup, and launches it.
+    The installed app re-runs this script by itself when a newer release appears.
     Run from a local clone (.\install.ps1) it builds from source with cargo instead.
 #>
 
@@ -28,16 +29,15 @@ Write-Host ""
 if (-not (Test-Path $InstallDir)) {
     New-Item -ItemType Directory -Path $InstallDir | Out-Null
 }
-# An already-running copy locks the exe; stop it so reinstall/update works.
-Get-Process -Name "wincontrol" -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 300
+# Fetch into a temp file first: if the build/download fails, the running copy is left alone.
+$NewPath = "$InstallPath.new"
 
 if ($FromSource) {
     Write-Host "[ 1/3 ]  Building release binary from source..." -ForegroundColor Yellow
     Push-Location $PSScriptRoot
     try { cargo build --release } finally { Pop-Location }
     if ($LASTEXITCODE -ne 0) { throw "Build failed. See errors above." }
-    Copy-Item -Path (Join-Path $PSScriptRoot "target\release\wincontrol.exe") -Destination $InstallPath -Force
+    Copy-Item -Path (Join-Path $PSScriptRoot "target\release\wincontrol.exe") -Destination $NewPath -Force
 } else {
     Write-Host "[ 1/3 ]  Downloading latest release..." -ForegroundColor Yellow
     # Older Windows 10 builds default to TLS 1.0, which GitHub rejects.
@@ -45,13 +45,17 @@ if ($FromSource) {
     $oldProgress = $ProgressPreference
     $ProgressPreference = "SilentlyContinue"   # the progress bar makes iwr very slow on PS 5.1
     try {
-        Invoke-WebRequest -Uri $DownloadUrl -OutFile $InstallPath -UseBasicParsing
+        Invoke-WebRequest -Uri $DownloadUrl -OutFile $NewPath -UseBasicParsing
     } catch {
         throw "Download failed from $DownloadUrl - is there a published GitHub release with WinControl.exe? ($_)"
     } finally {
         $ProgressPreference = $oldProgress
     }
 }
+# An already-running copy locks the exe; stop it so reinstall/update works.
+Get-Process -Name "wincontrol" -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 300
+Move-Item -Path $NewPath -Destination $InstallPath -Force
 Write-Host "  OK  Installed -> $InstallPath" -ForegroundColor Green
 Write-Host ""
 

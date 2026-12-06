@@ -1,21 +1,29 @@
-# Push a tag like v0.1.0 to build WinControl.exe and publish it as a GitHub Release.
-# install.ps1 downloads it from releases/latest/download/WinControl.exe.
+# Every push to master builds WinControl.exe and publishes it as a new GitHub Release.
+# install.ps1 downloads releases/latest/download/WinControl.exe; installed copies poll
+# releases/latest and re-run install.ps1 when its tag differs from the tag baked into them.
 name: release
 
 on:
   push:
-    tags: ["v*"]
+    branches: [master]
 
 permissions:
   contents: write
 
+# A newer push supersedes an older build, so "latest" always ends up as the newest commit.
+concurrency:
+  group: release
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      WINCONTROL_TAG: build-${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release
       - run: Copy-Item target\release\wincontrol.exe WinControl.exe
-      - run: gh release create "$env:GITHUB_REF_NAME" WinControl.exe --title "$env:GITHUB_REF_NAME" --generate-notes
+      - run: gh release create "$env:WINCONTROL_TAG" WinControl.exe --target "$env:GITHUB_SHA" --title "$env:WINCONTROL_TAG" --generate-notes --latest
         env:
           GH_TOKEN: ${{ github.token }}

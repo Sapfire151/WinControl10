@@ -135,6 +135,29 @@ fn uninstall() {
     println!("You may now delete the WinControl.exe file manually.");
 }
 
+/// Hourly: if GitHub's latest release tag differs from ours, re-run install.ps1, which
+/// downloads it, stops this process and launches the new exe. Only CI builds carry a tag,
+/// so local/dev builds never replace themselves.
+fn spawn_auto_update() {
+    let Some(tag) = option_env!("WINCONTROL_TAG") else { return };
+    let script = format!(
+        "$ProgressPreference='SilentlyContinue';\
+         [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12;\
+         $t=(Invoke-RestMethod -UseBasicParsing https://api.github.com/repos/Sapfire151/WinControl10/releases/latest).tag_name;\
+         if($t -and $t -ne '{tag}'){{irm https://raw.githubusercontent.com/Sapfire151/WinControl10/master/install.ps1 | iex}}"
+    );
+    std::thread::spawn(move || loop {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Failures (offline, rate limit) are ignored; the next hour retries.
+        let _ = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    });
+}
+
 fn main() {
     enable_per_monitor_dpi();
 
@@ -207,6 +230,8 @@ fn main() {
             return;
         }
     }
+
+    spawn_auto_update();
 
     if let Err(err) = app::run_application() {
         attach_parent_console_if_needed();

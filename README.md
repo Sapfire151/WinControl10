@@ -52,7 +52,7 @@ That's it. The script will:
 2. **Register** it to run automatically at Windows startup
 3. **Launch** it immediately — look for the tray icon
 
-Run the same command again to update to the latest release.
+Updates are automatic: every push to `master` publishes a new release, and the installed app checks hourly and updates itself. You can also run the same command again to update right away.
 
 > From a local clone, `.\install.ps1` builds from source instead (requires [Rust & Cargo](https://rustup.rs/)).
 
