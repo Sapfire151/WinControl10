@@ -11,10 +11,12 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+    IsWindowVisible, IsZoomed, SendMessageTimeoutW, GetWindowPlacement, SetWindowPlacement, ShowWindowAsync,
+    WINDOWPLACEMENT, SW_MAXIMIZE, SW_SHOWNORMAL, SetForegroundWindow, SetWindowPos,
     ShowWindow, WindowFromPoint, GA_ROOT, SET_WINDOW_POS_FLAGS, GWL_EXSTYLE, GWL_STYLE, HTMAXBUTTON, HWND_TOP,
-    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, WM_NCHITTEST, WS_CHILD,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SWP_NOSIZE, SWP_ASYNCWINDOWPOS, HTCAPTION, SW_RESTORE, WM_NCHITTEST, WS_CHILD,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
+    SPI_GETWINARRANGING, SPI_SETWINARRANGING, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 #[derive(Debug, Clone)]
@@ -127,6 +129,34 @@ pub fn is_snappable_window(hwnd_val: isize) -> bool {
 /// Uses WM_NCHITTEST == HTMAXBUTTON, the same signal Windows 11 Snap Layouts relies on, so apps
 /// with custom title bars that support Win11 snap (Chrome, Edge, VS Code...) are covered too.
 pub fn max_button_under_cursor(x: i32, y: i32) -> Option<isize> {
+    if let Some((p, hit)) = RESTING.get() {
+        if p == (x, y) {
+            return hit;
+        }
+    }
+    let hit = nc_hit_test(x, y)
+        .and_then(|(root, h)| (h == HTMAXBUTTON || custom_max_button(root, x, y)).then_some(root.0 as isize));
+    // The second probe at a point has had UIA's answer too, so it stands until the cursor moves
+    // (a resting cursor would otherwise ping the app under it 20x a second forever).
+    // shortcut: a window that opens or moves under a still cursor isn't seen until the cursor moves.
+    RESTING.set((PREV_POINT.replace((x, y)) == (x, y)).then_some(((x, y), hit)));
+    hit
+}
+
+/// The maximized snappable window whose title bar is at (x, y). Call it before the press reaches
+/// the app: while its (stuck) move loop runs, it answers HTCLIENT for its own title bar.
+pub fn maximized_caption_under(x: i32, y: i32) -> Option<isize> {
+    // Cheap local checks first, so most clicks never message another app.
+    let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    if root.0.is_null() || !unsafe { IsZoomed(root) }.as_bool() {
+        return None;
+    }
+    let (root, hit) = nc_hit_test(x, y)?;
+    (hit == HTCAPTION).then_some(root.0 as isize)
+}
+
+/// The snappable top-level window at (x, y) and its WM_NCHITTEST answer for that point.
+fn nc_hit_test(x: i32, y: i32) -> Option<(HWND, u32)> {
     unsafe {
         let under = WindowFromPoint(POINT { x, y });
         if under.0.is_null() {
@@ -134,6 +164,14 @@ pub fn max_button_under_cursor(x: i32, y: i32) -> Option<isize> {
         }
         let root = GetAncestor(under, GA_ROOT);
         if root.0.is_null() {
+            return None;
+        }
+        // Caption buttons and title bars sit in a window's top strip: skip the cross-process
+        // WM_NCHITTEST (which wakes that app) anywhere below it.
+        // shortcut: assumes title bars under 72 logical px tall; raise TITLE_BAND if an app's is taller.
+        const TITLE_BAND: i32 = 72;
+        let band = TITLE_BAND * GetDpiForWindow(root).max(96) as i32 / 96;
+        if y > window_rect(root).top + band {
             return None;
         }
         // MAKELPARAM(x, y): receivers read signed 16-bit halves, so negative coords survive.
@@ -149,12 +187,64 @@ pub fn max_button_under_cursor(x: i32, y: i32) -> Option<isize> {
             50,
             Some(&mut result),
         );
-        let val = root.0 as isize;
         // ok == 0: hung or timed out, so don't probe it further.
-        if ok.0 == 0 || !is_snappable_window(val) {
+        if ok.0 == 0 || !is_snappable_window(root.0 as isize) {
             return None;
         }
-        (result as u32 == HTMAXBUTTON || custom_max_button(root, x, y)).then_some(val)
+        Some((root, result as u32))
+    }
+}
+
+/// Pulls a maximized window down off the top like Windows' own snap does: restores it straight to
+/// a spot under the cursor (its restore animation shrinks toward the pointer, no jump), keeping the
+/// grab point at the same spot of the title bar. Returns the cursor's offset from the window's
+/// top-left, for the caller to carry it (`move_window_to`) while the button is held: the app is
+/// stuck in its own move loop for the maximized window, which can't move it and swallows any
+/// SC_MOVE we post until the button is released.
+/// Needed because with Windows snap off, a maximized window can't be dragged at all.
+pub fn tear_off_maximized(hwnd_val: isize, grab: (i32, i32), cursor: (i32, i32)) -> Option<(i32, i32)> {
+    let hwnd = hwnd_from_isize(hwnd_val);
+    let max = frame_rect(hwnd_val)?;
+    let mon = crate::monitor::monitor_from_point(cursor.0, cursor.1)?;
+    unsafe {
+        if !IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+        GetWindowPlacement(hwnd, &mut wp).ok()?;
+        let n = wp.rcNormalPosition;
+        let (w, h) = (n.right - n.left, n.bottom - n.top);
+        let (bl, _, br, _) = get_invisible_borders(hwnd);
+        let frac = (grab.0 - max.left) as f32 / max.width().max(1) as f32;
+        let x = cursor.0 - (frac * (w - bl - br) as f32) as i32 - bl;
+        // A restored window's top border is (near) invisible, so its top is the visible top.
+        let y = cursor.1 - (grab.1 - max.top);
+        // Placement rects are in workspace coordinates: relative to the monitor's work area.
+        let (ox, oy) = (mon.work_area.left - mon.bounds.left, mon.work_area.top - mon.bounds.top);
+        wp.rcNormalPosition = RECT { left: x - ox, top: y - oy, right: x - ox + w, bottom: y - oy + h };
+        wp.showCmd = SW_SHOWNORMAL.0 as u32;
+        SetWindowPlacement(hwnd, &wp).ok()?;
+        Some((cursor.0 - x, cursor.1 - y))
+    }
+}
+
+/// Moves a window's top-left to (x, y) without waiting on its app.
+pub fn move_window_to(hwnd_val: isize, x: i32, y: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd_from_isize(hwnd_val), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+}
+
+/// Maximizes a window (dropped on the top screen edge); returns its rect before, for Undo.
+pub fn maximize_window(hwnd_val: isize) -> Option<RectI32> {
+    let hwnd = hwnd_from_isize(hwnd_val);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() || IsZoomed(hwnd).as_bool() {
+            return None;
+        }
+        let prev = window_rect(hwnd);
+        // Async: the app is busy finishing its move loop; we must not wait on it.
+        ShowWindowAsync(hwnd, SW_MAXIMIZE).as_bool().then_some(prev)
     }
 }
 
@@ -166,6 +256,9 @@ thread_local! {
     static ASKED: Cell<(isize, i32, i32)> = const { Cell::new((0, 0, 0)) };
     /// Custom maximize button found by UIA: (root, its screen rect), reused while the cursor stays on it.
     static FOUND: Cell<Option<(isize, RECT)>> = const { Cell::new(None) };
+    /// Cursor at the previous max-button probe, and the settled answer for a resting cursor.
+    static PREV_POINT: Cell<(i32, i32)> = const { Cell::new((i32::MIN, i32::MIN)) };
+    static RESTING: Cell<Option<((i32, i32), Option<isize>)>> = const { Cell::new(None) };
 }
 
 fn uia() -> Option<IUIAutomation2> {
@@ -284,6 +377,34 @@ fn get_invisible_borders(hwnd: HWND) -> (i32, i32, i32, i32) {
             (win_rect.bottom - frame_rect.bottom).max(0),
         )
     }
+}
+
+/// Whether Windows' own snap (drag to screen edge, Win+Arrow) is on.
+pub fn system_snap_enabled() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETWINARRANGING, 0, Some(&mut on as *mut BOOL as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
+}
+
+/// Turns Windows' own snap on/off, saved to the user profile like the Settings toggle.
+pub fn set_system_snap(on: bool) {
+    unsafe {
+        // The new state goes in uiParam (checked on Windows 10: a value in pvParam can't switch it back on).
+        let _ = SystemParametersInfoW(SPI_SETWINARRANGING, on as u32, None, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    }
+}
+
+/// The window's visible frame (what `snap_window_to_rect` aligns), or None if it's gone.
+pub fn frame_rect(hwnd_val: isize) -> Option<RectI32> {
+    let hwnd = hwnd_from_isize(hwnd_val);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    let r = window_rect(hwnd);
+    let (bl, bt, br, bb) = get_invisible_borders(hwnd);
+    Some(RectI32::new(r.left + bl, r.top + bt, r.right - br, r.bottom - bb))
 }
 
 /// Snaps `hwnd_val` so its visible DWM frame aligns with `target`.

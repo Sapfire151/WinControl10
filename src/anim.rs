@@ -12,6 +12,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetWindowRect, IsWindowVisible, PostMessageW, RegisterClassW,
     SetWindowPos, ShowWindow, SystemParametersInfoW, UpdateLayeredWindow, HWND_MESSAGE,
@@ -247,7 +248,8 @@ fn tick_panels(dt: f32) -> bool {
 
 /// Glides another app's window from outer rect `from` to `to`; retargets if it is already moving.
 pub fn move_window(hwnd: HWND, from: RectI32, to: RectI32) {
-    if !motion_enabled() {
+    // On battery the window jumps: every glide frame makes the other app re-layout and repaint.
+    if !motion_enabled() || on_battery() {
         set_window(hwnd, to);
         return;
     }
@@ -306,7 +308,15 @@ fn motion_enabled() -> bool {
     on.as_bool()
 }
 
+/// Unplugged, or battery saver on.
+fn on_battery() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.is_ok() && (s.ACLineStatus == 0 || s.SystemStatusFlag == 1)
+}
+
 const WM_FRAME: u32 = WM_APP + 0x40;
+/// On battery the clock caps itself near 60 fps (120/144 Hz laptop panels would double the repaints).
+static BATTERY: AtomicBool = AtomicBool::new(false);
 /// The clock thread should keep ticking.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// A WM_FRAME is queued or being handled: post no other until it is done.
@@ -316,6 +326,7 @@ static CLOCK: OnceLock<std::thread::Thread> = OnceLock::new();
 /// Makes sure the frame clock runs; it pauses itself when everything is at rest.
 pub fn kick() {
     MOTION.set(motion_enabled());
+    BATTERY.store(on_battery(), SeqCst);
     if RUNNING.swap(true, SeqCst) {
         return;
     }
@@ -334,6 +345,7 @@ pub fn kick() {
 /// Posts one WM_FRAME per DWM composition. SetTimer can't do this: it rounds 16 ms up to two
 /// 15.6 ms system ticks (32 fps) and never matches 120/144 Hz displays.
 fn clock_loop(target: isize) {
+    let mut last_post = Instant::now();
     loop {
         while !RUNNING.load(SeqCst) {
             std::thread::park();
@@ -343,6 +355,10 @@ fn clock_loop(target: isize) {
         if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_millis(1) {
             std::thread::sleep(Duration::from_millis(4));
         }
+        if BATTERY.load(SeqCst) && last_post.elapsed() < Duration::from_millis(15) {
+            continue;
+        }
+        last_post = Instant::now();
         if !PENDING.swap(true, SeqCst) {
             unsafe {
                 let _ = PostMessageW(Some(HWND(target as _)), WM_FRAME, WPARAM(0), LPARAM(0));

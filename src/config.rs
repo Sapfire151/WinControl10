@@ -24,12 +24,16 @@ pub struct AppConfig {
     pub hover_maximize_enabled: bool,
     #[serde(default = "default_hotkey")]
     pub hotkey: String,
+    /// WinControl switched Windows' own snap off; uninstalling switches it back on.
+    #[serde(default)]
+    pub windows_snap_turned_off: bool,
     #[serde(default = "builtin_layouts")]
     pub layouts: Vec<Layout>,
 }
 
+/// 2: the drag layout defaults to "auto".
 fn default_version() -> u32 {
-    1
+    2
 }
 fn default_gap() -> i32 {
     8
@@ -40,8 +44,11 @@ fn default_margin() -> i32 {
 fn default_true() -> bool {
     true
 }
+/// Picks the drag layout from how many windows are on the monitor (`AppConfig::drag_layout`).
+pub const AUTO_DRAG_LAYOUT: &str = "auto";
+
 fn default_drag_layout_id() -> String {
-    "main-two-right".to_string()
+    AUTO_DRAG_LAYOUT.to_string()
 }
 fn default_hotkey() -> String {
     "Ctrl+Alt+Z".to_string()
@@ -59,17 +66,26 @@ impl Default for AppConfig {
             snap_assist_enabled: true,
             hover_maximize_enabled: true,
             hotkey: default_hotkey(),
+            windows_snap_turned_off: false,
             layouts: builtin_layouts(),
         }
     }
 }
 
 impl AppConfig {
-    pub fn active_drag_layout(&self) -> Option<&Layout> {
-        self.layouts
-            .iter()
-            .find(|l| l.id == self.drag_snap_layout_id)
-            .or_else(|| self.layouts.first())
+    /// The Shift-drag layout for a monitor showing `window_count` windows (the dragged one included).
+    /// Auto: 1-2 windows -> 50/50, 3 -> main + 2 stacked, 4+ -> 2x2 grid.
+    pub fn drag_layout(&self, window_count: usize) -> Option<&Layout> {
+        let id = if self.drag_snap_layout_id == AUTO_DRAG_LAYOUT {
+            match window_count {
+                0..=2 => "split-50-50",
+                3 => "main-two-right",
+                _ => "grid-2x2",
+            }
+        } else {
+            self.drag_snap_layout_id.as_str()
+        };
+        self.layouts.iter().find(|l| l.id == id).or_else(|| self.layouts.first())
     }
 }
 
@@ -87,6 +103,11 @@ pub fn load_or_create_config(path: &Path) -> AppConfig {
             cfg.layouts.retain(|l| !l.zones.is_empty() && l.zones.iter().all(|z| z.is_valid()));
             if cfg.layouts.is_empty() {
                 cfg.layouts = builtin_layouts();
+            }
+            if cfg.version < 2 {
+                cfg.version = 2;
+                cfg.drag_snap_layout_id = default_drag_layout_id();
+                let _ = save_config(path, &cfg);
             }
             return cfg;
         }
@@ -172,6 +193,18 @@ mod tests {
         assert_eq!(parse_hotkey("Alt+F4"), Some((0x1, 0x73)));
         assert_eq!(parse_hotkey("Z"), None);
         assert_eq!(parse_hotkey("Ctrl+UnknownKey"), None);
+    }
+
+    #[test]
+    fn auto_drag_layout_follows_window_count() {
+        let mut cfg = AppConfig::default();
+        let id = |cfg: &AppConfig, n| cfg.drag_layout(n).unwrap().id.clone();
+        assert_eq!(id(&cfg, 1), "split-50-50");
+        assert_eq!(id(&cfg, 2), "split-50-50");
+        assert_eq!(id(&cfg, 3), "main-two-right");
+        assert_eq!(id(&cfg, 7), "grid-2x2");
+        cfg.drag_snap_layout_id = "thirds".into();
+        assert_eq!(id(&cfg, 2), "thirds");
     }
 
     #[test]

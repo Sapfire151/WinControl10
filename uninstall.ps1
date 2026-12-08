@@ -46,6 +46,11 @@ if (Test-Path $InstallPath) {
         Write-Host "  OK  Removed startup registry entry (manual)." -ForegroundColor Green
 
         $DataDir = Join-Path $env:APPDATA "WinControl"
+        $CfgPath = Join-Path $DataDir "config.json"
+        if ((Test-Path $CfgPath) -and (Get-Content $CfgPath -Raw | ConvertFrom-Json).windows_snap_turned_off) {
+            Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name "WindowArrangementActive" -Value "1"
+            Write-Host "  OK  Turned Windows' built-in snap back on (applies after sign-out)." -ForegroundColor Green
+        }
         if (Test-Path $DataDir) {
             Remove-Item -Recurse -Force $DataDir
             Write-Host "  OK  Removed app data: $DataDir" -ForegroundColor Green

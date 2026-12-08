@@ -231,6 +231,48 @@ pub fn compute_zone_rects(
         .collect()
 }
 
+/// Places a `w`x`h` window that is too big for `zone` as close to it as fits inside `area`
+/// (keeps it on screen and above the taskbar).
+pub fn fit_in_area(zone: RectI32, w: i32, h: i32, area: RectI32) -> RectI32 {
+    let left = zone.left.min(area.right - w).max(area.left);
+    let top = zone.top.min(area.bottom - h).max(area.top);
+    RectI32::new(left, top, left + w, top + h)
+}
+
+/// Shrinks `r` so it stays `gap` px clear of `blocker`, cutting whichever side leaves the most area.
+/// `r` unchanged if they don't touch; None if no side leaves anything.
+pub fn carve_around(r: RectI32, blocker: RectI32, gap: i32) -> Option<RectI32> {
+    let o = blocker;
+    if !(r.left < o.right && o.left < r.right && r.top < o.bottom && o.top < r.bottom) {
+        return Some(r);
+    }
+    [
+        RectI32 { right: o.left - gap, ..r },
+        RectI32 { left: o.right + gap, ..r },
+        RectI32 { bottom: o.top - gap, ..r },
+        RectI32 { top: o.bottom + gap, ..r },
+    ]
+    .into_iter()
+    .filter(|c| c.width() > 0 && c.height() > 0)
+    .max_by_key(|c| c.width() as i64 * c.height() as i64)
+}
+
+/// The layout the pointer asks for by where it sits on `area` while dragging, like Windows' edge
+/// snap: a corner (within 4x `edge` of it along a side) -> 2x2 grid, the left/right edge -> halves.
+/// None elsewhere, so the usual drag layout stays.
+pub fn edge_layout_id(area: RectI32, x: i32, y: i32, edge: i32) -> Option<&'static str> {
+    let near = |v: i32, lo: i32, hi: i32, d: i32| v <= lo + d || v >= hi - d;
+    let side_x = near(x, area.left, area.right, edge);
+    let side_y = near(y, area.top, area.bottom, edge);
+    if (side_x && near(y, area.top, area.bottom, edge * 4)) || (side_y && near(x, area.left, area.right, edge * 4)) {
+        Some("grid-2x2")
+    } else if side_x {
+        Some("split-50-50")
+    } else {
+        None
+    }
+}
+
 /// Computes preview thumbnails inside an arbitrary container rectangle (used in the Snap Picker UI).
 pub fn compute_thumbnail_rects(container: RectI32, layout: &Layout, gap_px: i32) -> Vec<RectI32> {
     compute_zone_rects(container, layout, 0, gap_px)
@@ -314,6 +356,32 @@ mod tests {
         assert_eq!(rects[2].top - rects[0].bottom, 10);
         assert_eq!(rects[3].left - rects[2].right, 10);
         assert_eq!(rects[3].top - rects[1].bottom, 10);
+    }
+
+    #[test]
+    fn oversized_window_stays_on_screen_and_neighbours_make_room() {
+        let area = RectI32::new(10, 10, 1910, 1020);
+        // 1002x626 window dropped in the bottom-right zone grows up and left, ending on the taskbar edge.
+        let big = fit_in_area(RectI32::new(965, 520, 1910, 1020), 1002, 626, area);
+        assert_eq!(big, RectI32::new(908, 394, 1910, 1020));
+        // Top-right neighbour loses its bottom, the main column loses its right side.
+        assert_eq!(carve_around(RectI32::new(965, 10, 1910, 510), big, 10), Some(RectI32::new(965, 10, 1910, 384)));
+        assert_eq!(carve_around(RectI32::new(10, 10, 955, 1020), big, 10), Some(RectI32::new(10, 10, 898, 1020)));
+        // Untouched and fully covered cases.
+        let far = RectI32::new(10, 10, 100, 100);
+        assert_eq!(carve_around(far, big, 10), Some(far));
+        assert_eq!(carve_around(RectI32::new(1000, 500, 1900, 1000), big, 10), None);
+    }
+
+    #[test]
+    fn edge_layout_follows_pointer() {
+        let area = RectI32::new(0, 0, 1920, 1040);
+        assert_eq!(edge_layout_id(area, 5, 500, 20), Some("split-50-50"));
+        assert_eq!(edge_layout_id(area, 1915, 500, 20), Some("split-50-50"));
+        assert_eq!(edge_layout_id(area, 5, 50, 20), Some("grid-2x2"));
+        assert_eq!(edge_layout_id(area, 60, 1035, 20), Some("grid-2x2"));
+        assert_eq!(edge_layout_id(area, 960, 5, 20), None);
+        assert_eq!(edge_layout_id(area, 960, 500, 20), None);
     }
 
     #[test]

@@ -1,8 +1,9 @@
 use crate::anim::{self, Highlight};
-use crate::config::AppConfig;
+use crate::config::{AppConfig, AUTO_DRAG_LAYOUT};
 use crate::layout::RectI32;
 use crate::monitor::{monitor_from_point, MonitorInfo};
 use crate::renderer::{compute_menu_geometry, paint_menu, MenuAnchor, MenuGeometry, MenuIcon, MenuRow};
+use crate::window_mgr::system_snap_enabled;
 use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::path::Path;
@@ -36,6 +37,8 @@ pub const IDM_OPEN_CONFIG: usize = 1005;
 pub const IDM_RELOAD_CONFIG: usize = 1006;
 pub const IDM_EXIT: usize = 1007;
 pub const IDM_TOGGLE_HOVER: usize = 1008;
+pub const IDM_TOGGLE_WIN_SNAP: usize = 1009;
+pub const IDM_DRAG_AUTO: usize = 1010;
 pub const IDM_LAYOUT_BASE: usize = 2000;
 
 const TRAY_ICON_ID: u32 = 1;
@@ -430,11 +433,12 @@ pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
     open.bold = true;
     let mut undo = MenuRow::item(IDM_UNDO_SNAP, "Undo last snap", "Ctrl+Alt+U", MenuIcon::Undo);
     undo.enabled = can_undo;
-    let active = cfg
-        .layouts
-        .iter()
-        .find(|l| l.id == cfg.drag_snap_layout_id)
-        .map_or("", |l| l.name.as_str());
+    let auto = cfg.drag_snap_layout_id == AUTO_DRAG_LAYOUT;
+    let active = if auto {
+        "Auto"
+    } else {
+        cfg.layouts.iter().find(|l| l.id == cfg.drag_snap_layout_id).map_or("", |l| l.name.as_str())
+    };
     let mut drag_layout = MenuRow::item(0, "Drag layout", active, MenuIcon::None);
     drag_layout.submenu = true;
     let mut exit = MenuRow::item(IDM_EXIT, "Exit WinControl", "", MenuIcon::None);
@@ -448,21 +452,26 @@ pub fn show_tray_menu(hwnd: HWND, cfg: &AppConfig, can_undo: bool) {
         check(IDM_TOGGLE_DRAG, drag_label, cfg.drag_snap_enabled),
         check(IDM_TOGGLE_HOVER, "Show layouts on Maximize hover", cfg.hover_maximize_enabled),
         check(IDM_TOGGLE_ASSIST, "Suggest windows after snapping", cfg.snap_assist_enabled),
+        check(IDM_TOGGLE_WIN_SNAP, "Windows built-in snap", system_snap_enabled()),
         MenuRow::separator(),
         MenuRow::item(IDM_OPEN_CONFIG, "Edit settings file", "", MenuIcon::File),
         MenuRow::item(IDM_RELOAD_CONFIG, "Reload settings", "", MenuIcon::Reload),
         MenuRow::separator(),
         exit,
     ];
-    let sub_rows = cfg
-        .layouts
-        .iter()
-        .enumerate()
-        .map(|(idx, l)| check(IDM_LAYOUT_BASE + idx, &l.name, l.id == cfg.drag_snap_layout_id))
-        .map(|mut r| {
-            r.value = format!("{} zones", cfg.layouts[r.id - IDM_LAYOUT_BASE].zones.len());
-            r
-        })
+    let mut auto_row = check(IDM_DRAG_AUTO, "Auto", auto);
+    auto_row.value = "by window count".into();
+    let sub_rows = std::iter::once(auto_row)
+        .chain(
+            cfg.layouts
+                .iter()
+                .enumerate()
+                .map(|(idx, l)| check(IDM_LAYOUT_BASE + idx, &l.name, l.id == cfg.drag_snap_layout_id))
+                .map(|mut r| {
+                    r.value = format!("{} zones", cfg.layouts[r.id - IDM_LAYOUT_BASE].zones.len());
+                    r
+                }),
+        )
         .collect();
 
     let geom = compute_menu_geometry(&monitor, &rows, 316.0, MenuAnchor::AboveLeftOf(pt.x, pt.y));

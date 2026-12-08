@@ -28,7 +28,7 @@ use windows::Win32::Graphics::GdiPlus::{
     GpFontFamily, GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, PointF, RectF,
     InterpolationModeHighQualityBicubic, PixelOffsetModeHalf, SmoothingModeAntiAlias,
     StringAlignment, StringAlignmentCenter, StringAlignmentFar, StringAlignmentNear,
-    StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit, Unit,
+    StringTrimmingEllipsisCharacter, TextRenderingHintClearTypeGridFit, Unit,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, UpdateLayeredWindow, HICON, ICONINFO, ULW_ALPHA};
 
@@ -126,10 +126,19 @@ pub struct LayeredCanvas {
     height: i32,
 }
 
+thread_local! {
+    /// Canvases of recently painted sizes, reused by the next frame (see Drop).
+    static SPARE: std::cell::RefCell<Vec<std::mem::ManuallyDrop<LayeredCanvas>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl LayeredCanvas {
     pub fn new(width: i32, height: i32) -> Result<Self, String> {
         let w = width.max(1);
         let h = height.max(1);
+        let spare = SPARE.with_borrow_mut(|v| v.iter().position(|c| c.width == w && c.height == h).map(|i| v.swap_remove(i)));
+        if let Some(c) = spare {
+            return Ok(std::mem::ManuallyDrop::into_inner(c)); // every painter clears it first
+        }
         unsafe {
             let hdc_screen = GetDC(None);
             let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
@@ -162,7 +171,8 @@ impl LayeredCanvas {
             let _ = GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
             // Pixel i covers [i, i+1]: integer rects fill crisply, half-offset 1px lines are sharp.
             let _ = GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
-            let _ = GdipSetTextRenderingHint(graphics, TextRenderingHintAntiAliasGridFit);
+            // ClearType matches the rest of Windows; grayscale AA looked jagged. Safe because all text sits on opaque panels.
+            let _ = GdipSetTextRenderingHint(graphics, TextRenderingHintClearTypeGridFit);
             let _ = GdipSetInterpolationMode(graphics, InterpolationModeHighQualityBicubic);
 
             Ok(Self {
@@ -512,7 +522,25 @@ impl LayeredCanvas {
 }
 
 impl Drop for LayeredCanvas {
+    /// Parks the canvas for the next frame: rebuilding a screen-sized bitmap, GDI+ context and
+    /// fonts on every animation frame was the main cost of the overlays. Keeps the 4 latest sizes.
     fn drop(&mut self) {
+        let spare = std::mem::ManuallyDrop::new(LayeredCanvas { ..*self });
+        let evicted = SPARE.try_with(|s| {
+            let mut v = s.borrow_mut();
+            v.push(spare);
+            (v.len() > 4).then(|| v.remove(0))
+        });
+        match evicted {
+            Ok(Some(old)) => unsafe { old.free() },
+            Ok(None) => {}
+            Err(_) => unsafe { self.free() }, // thread shutting down
+        }
+    }
+}
+
+impl LayeredCanvas {
+    unsafe fn free(&self) {
         unsafe {
             for ff in [self.font_family_latin, self.font_family_semibold, self.font_family_thai] {
                 if !ff.is_null() {

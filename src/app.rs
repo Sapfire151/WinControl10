@@ -1,8 +1,8 @@
 use crate::anim::{self, Highlight};
 use crate::config::{
-    config_file_path, load_or_create_config, parse_hotkey, save_config, AppConfig,
+    config_file_path, load_or_create_config, parse_hotkey, save_config, AppConfig, AUTO_DRAG_LAYOUT,
 };
-use crate::layout::{compute_zone_rects, hit_test_zone, Layout, RectI32};
+use crate::layout::{NormZone, carve_around, compute_zone_rects, edge_layout_id, fit_in_area, hit_test_zone, Layout, RectI32};
 use crate::monitor::{monitor_from_point, monitor_from_window, MonitorInfo};
 use crate::renderer::{
     compute_assist_geometry, compute_picker_geometry, paint_picker, paint_snap_assist,
@@ -11,14 +11,16 @@ use crate::renderer::{
 use crate::tray::{
     is_tray_left_click, is_tray_right_click, open_config_in_editor, show_tray_menu, TrayIcon,
     IDM_EXIT, IDM_LAYOUT_BASE, IDM_OPEN_CONFIG, IDM_OPEN_PICKER, IDM_RELOAD_CONFIG,
-    IDM_TOGGLE_ASSIST, IDM_TOGGLE_DRAG, IDM_TOGGLE_HOVER, IDM_UNDO_SNAP, WM_TRAY_CALLBACK,
+    IDM_DRAG_AUTO, IDM_TOGGLE_ASSIST, IDM_TOGGLE_DRAG, IDM_TOGGLE_HOVER, IDM_TOGGLE_WIN_SNAP, IDM_UNDO_SNAP,
+    WM_TRAY_CALLBACK,
 };
 use crate::window_mgr::{
-    enumerate_snappable_windows, get_foreground_snappable_window, get_window_title,
-    is_snappable_window, max_button_under_cursor, restore_window_rect, snap_window_to_rect,
-    WindowEntry,
+    enumerate_snappable_windows, frame_rect, get_foreground_snappable_window, get_window_title,
+    is_snappable_window, max_button_under_cursor, maximized_caption_under, maximize_window, move_window_to, restore_window_rect, set_system_snap, snap_window_to_rect,
+    system_snap_enabled, tear_off_maximized, WindowEntry,
 };
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
@@ -30,7 +32,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, VK_DOWN, VK_ESCAPE, VK_LBUTTON, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, GetSystemMetrics, PostMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CYDRAG, WH_MOUSE_LL, WM_APP, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
     TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_MOVESIZEEND,
     EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -46,6 +49,23 @@ const HOTKEY_SNAP_RIGHT: i32 = 4;
 
 const TIMER_DRAG_POLL: usize = 101;
 const TIMER_HOVER_POLL: usize = 102;
+const TIMER_FIT: usize = 103;
+const TIMER_PRESS: usize = 104;
+/// How close to a screen edge the pointer must be for the edge layouts (96-DPI px).
+const DRAG_EDGE_PX: i32 = 24;
+/// How close to a monitor's top the pointer must be to maximize on drop (96-DPI px).
+const DRAG_TOP_PX: i32 = 6;
+/// Layout id of the drag-to-top maximize preview.
+const MAXIMIZE_ID: &str = "maximize";
+/// The control window, for the low-level mouse hook (which runs outside any state borrow).
+static CTRL_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Posted by the mouse hook on pointer moves while we carry a pulled-down window.
+const WM_CARRY_MOVE: u32 = WM_APP + 3;
+/// Posted by the mouse hook on a press on a maximized window's title bar: wparam = hwnd, lparam = MAKELPARAM(x, y).
+const WM_CAPTION_PRESS: u32 = WM_APP + 2;
+/// We are carrying a pulled-down window / a WM_CARRY_MOVE is already queued.
+static CARRYING: AtomicBool = AtomicBool::new(false);
+static CARRY_QUEUED: AtomicBool = AtomicBool::new(false);
 const HOVER_OPEN_DELAY: Duration = Duration::from_millis(400);
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(300);
 const WA_INACTIVE: u32 = 0;
@@ -63,6 +83,10 @@ struct DragSession {
     last_render: Option<DragRenderKey>,
     hovered_zone: Option<usize>,
     monitor: Option<MonitorInfo>,
+    /// Layout picked for the monitor under the cursor (hmonitor), kept for the whole drag.
+    layout: Option<(isize, Layout)>,
+    /// Windows snap is off, so we do its drag-to-top-edge maximize.
+    top_max: bool,
 }
 
 struct PickerSession {
@@ -139,10 +163,26 @@ struct AppState {
     zone: Option<ZoneView>,
     mode: OverlayMode,
     undo_stack: Vec<(isize, RectI32)>,
+    /// Where each snapped window was put, and whether it was too big for its zone.
+    snapped: Vec<Snapped>,
+    /// Just-snapped windows waiting for their glide to settle: (hwnd, quiet ticks).
+    fit_pending: Vec<(isize, u8)>,
     /// Window whose maximize button the cursor is resting on, and since when.
     hover: Option<(isize, Instant)>,
+    /// Maximized window pressed on its title bar (Windows snap off), and where.
+    press: Option<(isize, i32, i32)>,
+    /// Pulled-down window following the pointer, and the pointer's offset from its top-left.
+    carry: Option<(isize, i32, i32)>,
+    /// Mouse hook for pulling maximized windows down; installed only while Windows snap is off.
+    mouse_hook: Option<HHOOK>,
     /// When the cursor left a hover-opened picker (closes after HOVER_CLOSE_DELAY).
     hover_left_at: Option<Instant>,
+}
+
+struct Snapped {
+    hwnd: isize,
+    rect: RectI32,
+    oversized: bool,
 }
 
 thread_local! {
@@ -287,6 +327,12 @@ impl AppState {
     fn snap_and_record(&mut self, hwnd: isize, target_rect: RectI32, activate: bool) -> bool {
         match snap_window_to_rect(hwnd, target_rect, activate) {
             Ok(prev) => {
+                self.record_snap(hwnd, target_rect, false);
+                self.fit_pending.retain(|&(h, _)| h != hwnd);
+                self.fit_pending.push((hwnd, 0));
+                unsafe {
+                    let _ = SetTimer(Some(self.hwnd_ctrl), TIMER_FIT, 100, None);
+                }
                 self.undo_stack.push((hwnd, prev));
                 if self.undo_stack.len() > 32 {
                     self.undo_stack.remove(0);
@@ -294,6 +340,95 @@ impl AppState {
                 true
             }
             Err(_) => false,
+        }
+    }
+
+    fn record_snap(&mut self, hwnd: isize, rect: RectI32, oversized: bool) {
+        self.snapped.retain(|s| s.hwnd != hwnd);
+        self.snapped.push(Snapped { hwnd, rect, oversized });
+    }
+
+    /// Snapped windows still sitting where we put them (the user hasn't moved them since).
+    fn in_place(&self, except: isize) -> Vec<(isize, RectI32, bool)> {
+        let near = |a: i32, b: i32| (a - b).abs() <= 2; // DPI-virtualized apps can round by a pixel
+        self.snapped
+            .iter()
+            .filter(|s| s.hwnd != except && anim::window_target(HWND(s.hwnd as *mut _)).is_none())
+            .filter(|s| {
+                frame_rect(s.hwnd).is_some_and(|f| {
+                    near(f.left, s.rect.left) && near(f.top, s.rect.top) && near(f.right, s.rect.right) && near(f.bottom, s.rect.bottom)
+                })
+            })
+            .map(|s| (s.hwnd, s.rect, s.oversized))
+            .collect()
+    }
+
+    /// Two quiet ticks after a snapped window's glide ends (its last async SetWindowPos has
+    /// landed), checks whether it actually fit its zone.
+    fn on_fit_timer(&mut self) {
+        let mut ready = Vec::new();
+        self.fit_pending.retain_mut(|(h, quiet)| {
+            if anim::window_target(HWND(*h as *mut _)).is_some() {
+                *quiet = 0;
+                return true;
+            }
+            *quiet += 1;
+            if *quiet < 2 {
+                return true;
+            }
+            ready.push(*h);
+            false
+        });
+        if self.fit_pending.is_empty() {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd_ctrl), TIMER_FIT);
+            }
+        }
+        for hwnd in ready {
+            self.fit_snapped(hwnd);
+        }
+    }
+
+    /// An app that refused to shrink to its zone is kept on screen (above the taskbar) and the
+    /// other snapped windows it now covers shrink to make room. A window that fits steps around
+    /// any oversized window already there.
+    fn fit_snapped(&mut self, hwnd: isize) {
+        let Some(zone) = self.snapped.iter().find(|s| s.hwnd == hwnd).map(|s| s.rect) else {
+            return;
+        };
+        let (Some(frame), Some(monitor)) = (frame_rect(hwnd), monitor_from_window(hwnd)) else {
+            return;
+        };
+        let gap = monitor.scale_px(self.config.gap_px);
+        let others = self.in_place(hwnd);
+
+        if frame.width() <= zone.width() && frame.height() <= zone.height() {
+            let mut r = zone;
+            for (_, o, _) in others.iter().filter(|o| o.2) {
+                match carve_around(r, *o, gap) {
+                    Some(c) => r = c,
+                    None => return, // fully covered: leave it where the user put it
+                }
+            }
+            if r != zone && snap_window_to_rect(hwnd, r, false).is_ok() {
+                self.record_snap(hwnd, r, false);
+            }
+            return;
+        }
+
+        let area = monitor.work_area.inset(monitor.scale_px(self.config.outer_margin_px));
+        let big = fit_in_area(zone, frame.width(), frame.height(), area);
+        if big != frame && snap_window_to_rect(hwnd, big, false).is_err() {
+            return;
+        }
+        self.record_snap(hwnd, big, true);
+        // shortcut: a neighbour that is itself too big to shrink stays overlapped; would need fitting the whole layout at once.
+        for (h, r, _) in others {
+            if let Some(c) = carve_around(r, big, gap).filter(|c| *c != r) {
+                if snap_window_to_rect(h, c, false).is_ok() {
+                    self.record_snap(h, c, false);
+                }
+            }
         }
     }
 
@@ -722,7 +857,8 @@ impl AppState {
     }
 
     fn on_drag_start(&mut self, hwnd_val: isize) {
-        if !self.config.drag_snap_enabled || !is_snappable_window(hwnd_val) {
+        let top_max = !system_snap_enabled();
+        if !(self.config.drag_snap_enabled || top_max) || !is_snappable_window(hwnd_val) {
             return;
         }
         // The user grabbed it: stop any glide still running on it.
@@ -733,6 +869,8 @@ impl AppState {
             last_render: None,
             hovered_zone: None,
             monitor: None,
+            layout: None,
+            top_max,
         });
         unsafe {
             let _ = SetTimer(Some(self.hwnd_ctrl), TIMER_DRAG_POLL, 16, None);
@@ -752,13 +890,21 @@ impl AppState {
             self.on_drag_end();
             return;
         }
+        // Backup for pointer moves the hook doesn't see (e.g. SetCursorPos).
+        self.on_carry_move();
 
-        let shift_ok = !self.config.drag_snap_require_shift || is_key_down(VK_SHIFT.0);
-        let Some(layout) = self.config.active_drag_layout().cloned() else {
+        let shift_down = is_key_down(VK_SHIFT.0);
+        let shift_ok = self.config.drag_snap_enabled && (!self.config.drag_snap_require_shift || shift_down);
+        let (cx, cy) = cursor_pos();
+        let Some(monitor) = monitor_from_point(cx, cy) else {
             return;
         };
+        // Pointer on the top edge maximizes on drop, unless Shift asks for zones.
+        let to_top = self.drag.as_ref().is_some_and(|d| d.top_max)
+            && !(shift_down && self.config.drag_snap_enabled)
+            && cy <= monitor.bounds.top + monitor.scale_px(DRAG_TOP_PX);
 
-        if !shift_ok {
+        if !shift_ok && !to_top {
             if let Some(drag) = self.drag.as_mut() {
                 if drag.active_overlay {
                     drag.active_overlay = false;
@@ -770,9 +916,21 @@ impl AppState {
             return;
         }
 
-        let (cx, cy) = cursor_pos();
-        let Some(monitor) = monitor_from_point(cx, cy) else {
-            return;
+        let layout = if to_top {
+            Layout {
+                id: MAXIMIZE_ID.into(),
+                name: "Maximize".into(),
+                description: String::new(),
+                zones: vec![NormZone::new(0.0, 0.0, 1.0, 1.0)],
+            }
+        } else {
+            // The pointer at a screen edge or corner overrides the drag layout while it stays there.
+            let edge = edge_layout_id(monitor.work_area, cx, cy, monitor.scale_px(DRAG_EDGE_PX))
+                .and_then(|id| self.config.layouts.iter().find(|l| l.id == id).cloned());
+            let Some(layout) = edge.or_else(|| self.drag_layout_for(&monitor)) else {
+                return;
+            };
+            layout
         };
         let zones = compute_zone_rects(
             monitor.work_area,
@@ -780,7 +938,7 @@ impl AppState {
             monitor.scale_px(self.config.outer_margin_px),
             monitor.scale_px(self.config.gap_px),
         );
-        let hovered = hit_test_zone(&zones, cx, cy, monitor.scale_px(self.config.gap_px));
+        let hovered = if to_top { Some(0) } else { hit_test_zone(&zones, cx, cy, monitor.scale_px(self.config.gap_px)) };
 
         let key = DragRenderKey {
             hmonitor: monitor.hmonitor,
@@ -805,7 +963,31 @@ impl AppState {
         }
     }
 
+    /// The drag layout for `monitor`, chosen once per monitor per drag: in Auto it depends on how
+    /// many windows are on that monitor, counting the one being dragged.
+    fn drag_layout_for(&mut self, monitor: &MonitorInfo) -> Option<Layout> {
+        let drag = self.drag.as_mut()?;
+        if let Some((hm, l)) = &drag.layout {
+            if *hm == monitor.hmonitor {
+                return Some(l.clone());
+            }
+        }
+        let count = if self.config.drag_snap_layout_id == AUTO_DRAG_LAYOUT {
+            1 + enumerate_snappable_windows()
+                .iter()
+                .filter(|w| w.hwnd != drag.hwnd)
+                .filter(|w| monitor_from_window(w.hwnd).is_some_and(|m| m.hmonitor == monitor.hmonitor))
+                .count()
+        } else {
+            0
+        };
+        let layout = self.config.drag_layout(count)?.clone();
+        drag.layout = Some((monitor.hmonitor, layout.clone()));
+        Some(layout)
+    }
+
     fn on_drag_end(&mut self) {
+        self.end_carry();
         unsafe {
             let _ = KillTimer(Some(self.hwnd_ctrl), TIMER_DRAG_POLL);
         }
@@ -814,8 +996,16 @@ impl AppState {
         };
         if drag.active_overlay {
             self.hide_zone_overlay();
+            if drag.last_render.as_ref().is_some_and(|k| k.layout_id == MAXIMIZE_ID) {
+                if let Some(prev) = maximize_window(drag.hwnd) {
+                    self.undo_stack.push((drag.hwnd, prev));
+                }
+                return;
+            }
             if let (Some(zone_idx), Some(monitor)) = (drag.hovered_zone, drag.monitor) {
-                if let Some(layout) = self.config.active_drag_layout().cloned() {
+                // The layout last shown, which the edge override may have swapped in.
+                let shown = drag.last_render.and_then(|k| self.config.layouts.iter().find(|l| l.id == k.layout_id).cloned());
+                if let Some(layout) = shown {
                     let zones = compute_zone_rects(
                         monitor.work_area,
                         &layout,
@@ -828,6 +1018,75 @@ impl AppState {
                 }
             }
         }
+    }
+
+    /// With Windows snap off a maximized window can't be dragged at all, so we pull it down
+    /// ourselves; the hook that spots the press is only needed (and only costs) then.
+    fn sync_mouse_hook(&mut self) {
+        let want = !system_snap_enabled();
+        if want == self.mouse_hook.is_some() {
+            return;
+        }
+        unsafe {
+            match self.mouse_hook.take() {
+                Some(h) => {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+                None => self.mouse_hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), None, 0).ok(),
+            }
+        }
+    }
+
+    /// A maximized window's title bar was pressed: watch for the drag that pulls it down.
+    fn on_caption_press(&mut self, hwnd: isize, x: i32, y: i32) {
+        self.press = Some((hwnd, x, y));
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd_ctrl), TIMER_PRESS, 16, None);
+        }
+    }
+
+    /// Once the pressed pointer moves past the system drag threshold, the window comes off.
+    fn on_press_poll(&mut self) {
+        let Some((hwnd, x, y)) = self.press else {
+            return;
+        };
+        let (cx, cy) = cursor_pos();
+        let held = is_key_down(VK_LBUTTON.0);
+        let moved = unsafe { (cx - x).abs() > GetSystemMetrics(SM_CXDRAG) || (cy - y).abs() > GetSystemMetrics(SM_CYDRAG) };
+        if held && !moved {
+            return;
+        }
+        self.press = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd_ctrl), TIMER_PRESS);
+        }
+        if !held {
+            return;
+        }
+        if let Some((ox, oy)) = tear_off_maximized(hwnd, (x, y), (cx, cy)) {
+            self.carry = Some((hwnd, ox, oy));
+            CARRYING.store(true, Ordering::Relaxed);
+            // No MOVESIZESTART for our own carry: start the drag session so zones and drag-to-top work.
+            self.on_drag_start(hwnd);
+        }
+    }
+
+    /// The pointer moved while carrying a pulled-down window: the window follows, until release.
+    fn on_carry_move(&mut self) {
+        let Some((hwnd, ox, oy)) = self.carry else {
+            return;
+        };
+        if !is_key_down(VK_LBUTTON.0) {
+            self.end_carry();
+            return;
+        }
+        let (cx, cy) = cursor_pos();
+        move_window_to(hwnd, cx - ox, cy - oy);
+    }
+
+    fn end_carry(&mut self) {
+        self.carry = None;
+        CARRYING.store(false, Ordering::Relaxed);
     }
 
     fn reload_config(&mut self) {
@@ -862,6 +1121,27 @@ fn register_picker_hotkey(hwnd: HWND, spec: &str) {
             );
         }
     }
+}
+
+/// Installed only while Windows snap is off. Low-level hooks must return fast: plain moves return
+/// at once, and the title-bar check (a 50 ms-capped message to the app) runs only for presses on
+/// a maximized window.
+unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let msg = wparam.0 as u32;
+    if code >= 0 && msg == WM_LBUTTONDOWN {
+        let pt = (*(lparam.0 as *const MSLLHOOKSTRUCT)).pt;
+        // Checked here, before the press reaches the app (see maximized_caption_under).
+        if let Some(h) = maximized_caption_under(pt.x, pt.y) {
+            let pos = (((pt.y as u16 as u32) << 16) | (pt.x as u16 as u32)) as isize;
+            let ctrl = HWND(CTRL_HWND.load(Ordering::Relaxed) as *mut _);
+            let _ = PostMessageW(Some(ctrl), WM_CAPTION_PRESS, WPARAM(h as usize), LPARAM(pos));
+        }
+    } else if code >= 0 && msg == WM_MOUSEMOVE && CARRYING.load(Ordering::Relaxed) && !CARRY_QUEUED.swap(true, Ordering::Relaxed) {
+        // One queued move at a time: the handler reads the latest cursor position anyway.
+        let ctrl = HWND(CTRL_HWND.load(Ordering::Relaxed) as *mut _);
+        let _ = PostMessageW(Some(ctrl), WM_CARRY_MOVE, WPARAM(0), LPARAM(0));
+    }
+    CallNextHookEx(None, code, wparam, lparam)
 }
 
 unsafe extern "system" fn win_event_proc(
@@ -911,6 +1191,10 @@ unsafe extern "system" fn ctrl_wnd_proc(
         WM_TIMER => {
             if wparam.0 == TIMER_DRAG_POLL {
                 with_state(|st| st.on_drag_poll());
+            } else if wparam.0 == TIMER_PRESS {
+                with_state(|st| st.on_press_poll());
+            } else if wparam.0 == TIMER_FIT {
+                with_state(|st| st.on_fit_timer());
             } else if wparam.0 == TIMER_HOVER_POLL {
                 let (cx, cy) = cursor_pos();
                 // Hit-test outside the state borrow: SendMessageTimeout dispatches incoming sent
@@ -919,6 +1203,16 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 let hit = if needed { max_button_under_cursor(cx, cy) } else { None };
                 with_state(|st| st.on_hover_poll(cx, cy, hit));
             }
+            LRESULT(0)
+        }
+        WM_CAPTION_PRESS => {
+            let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+            with_state(|st| st.on_caption_press(wparam.0 as isize, x, y));
+            LRESULT(0)
+        }
+        WM_CARRY_MOVE => {
+            CARRY_QUEUED.store(false, Ordering::Relaxed);
+            with_state(|st| st.on_carry_move());
             LRESULT(0)
         }
         WM_TRAY_CALLBACK => {
@@ -948,6 +1242,17 @@ unsafe extern "system" fn ctrl_wnd_proc(
                 }
                 IDM_OPEN_CONFIG => open_config_in_editor(&st.config_path),
                 IDM_RELOAD_CONFIG => st.reload_config(),
+                IDM_TOGGLE_WIN_SNAP => {
+                    let on = !system_snap_enabled();
+                    set_system_snap(on);
+                    st.config.windows_snap_turned_off = !on;
+                    st.sync_mouse_hook();
+                    st.save_current_config();
+                }
+                IDM_DRAG_AUTO => {
+                    st.config.drag_snap_layout_id = AUTO_DRAG_LAYOUT.to_string();
+                    st.save_current_config();
+                }
                 IDM_EXIT => {
                     PostQuitMessage(0);
                 }
@@ -1137,11 +1442,20 @@ pub fn run_application() -> Result<(), String> {
                 zone: None,
                 mode: OverlayMode::Closed,
                 undo_stack: Vec::new(),
+                snapped: Vec::new(),
+                fit_pending: Vec::new(),
                 hover: None,
                 hover_left_at: None,
+                press: None,
+                carry: None,
+                mouse_hook: None,
             });
+            if let Some(st) = cell.borrow_mut().as_mut() {
+                st.sync_mouse_hook();
+            }
         });
         let _ = SetTimer(Some(hwnd_ctrl), TIMER_HOVER_POLL, 50, None);
+        CTRL_HWND.store(hwnd_ctrl.0 as isize, Ordering::Relaxed);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -119,6 +119,12 @@ fn uninstall() {
         }
     }
 
+    // Give Windows' own snap back if WinControl was the one that switched it off.
+    if load_or_create_config(&config_file_path()).windows_snap_turned_off {
+        window_mgr::set_system_snap(true);
+        println!("✓ Turned Windows' built-in snap back on.");
+    }
+
     // Remove config/data directory: %APPDATA%\WinControl
     if let Ok(appdata) = std::env::var("APPDATA") {
         let data_dir = std::path::PathBuf::from(appdata).join("WinControl");
