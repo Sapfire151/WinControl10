@@ -46,33 +46,51 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 pub struct TrayIcon {
     hwnd: HWND,
-    hicon: HICON,
 }
 
 impl TrayIcon {
     pub fn create(hwnd: HWND) -> Result<Self, String> {
-        let hicon = create_snap_tray_icon()?;
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_ID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAY_CALLBACK,
-            hIcon: hicon,
-            ..Default::default()
-        };
-        let tip = "WinControl — Snap Layouts";
-        for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
-            *dst = src;
-        }
-        unsafe {
-            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
-                let _ = DestroyIcon(hicon);
-                return Err("Shell_NotifyIconW(NIM_ADD) failed".to_string());
+        // At logon the shell can be too busy to accept the icon, so retry instead of giving up.
+        for attempt in 1.. {
+            match add_tray_icon(hwnd) {
+                Ok(()) => break,
+                // shortcut: after 10 tries only a TaskbarCreated broadcast brings the icon back.
+                Err(e) if attempt == 10 => {
+                    eprintln!("{e}");
+                    break;
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_secs(1)),
             }
         }
-        Ok(Self { hwnd, hicon })
+        Ok(Self { hwnd })
     }
+}
+
+/// Also called on "TaskbarCreated": a restarted Explorer forgets every tray icon.
+pub fn add_tray_icon(hwnd: HWND) -> Result<(), String> {
+    let hicon = create_snap_tray_icon()?;
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAY_CALLBACK,
+        hIcon: hicon,
+        ..Default::default()
+    };
+    let tip = "WinControl — Snap Layouts";
+    for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *dst = src;
+    }
+    unsafe {
+        let added = Shell_NotifyIconW(NIM_ADD, &nid).as_bool();
+        // The shell keeps its own copy of the icon.
+        let _ = DestroyIcon(hicon);
+        if !added {
+            return Err("Shell_NotifyIconW(NIM_ADD) failed".to_string());
+        }
+    }
+    Ok(())
 }
 
 impl Drop for TrayIcon {
@@ -85,7 +103,6 @@ impl Drop for TrayIcon {
                 ..Default::default()
             };
             let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-            let _ = DestroyIcon(self.hicon);
         }
     }
 }

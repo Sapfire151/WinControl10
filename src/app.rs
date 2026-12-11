@@ -9,7 +9,7 @@ use crate::renderer::{
     paint_zone_overlay, AssistItemHit, GdiPlusGuard, PickerGeometry,
 };
 use crate::tray::{
-    is_tray_left_click, is_tray_right_click, open_config_in_editor, show_tray_menu, TrayIcon,
+    add_tray_icon, is_tray_left_click, is_tray_right_click, open_config_in_editor, show_tray_menu, TrayIcon,
     IDM_EXIT, IDM_LAYOUT_BASE, IDM_OPEN_CONFIG, IDM_OPEN_PICKER, IDM_RELOAD_CONFIG,
     IDM_DRAG_AUTO, IDM_TOGGLE_ASSIST, IDM_TOGGLE_DRAG, IDM_TOGGLE_HOVER, IDM_TOGGLE_WIN_SNAP, IDM_UNDO_SNAP,
     WM_TRAY_CALLBACK,
@@ -21,6 +21,7 @@ use crate::window_mgr::{
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::LazyLock;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
@@ -33,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, GetSystemMetrics, PostMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CYDRAG, WH_MOUSE_LL, WM_APP, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    ChangeWindowMessageFilterEx, MSGFLT_ALLOW, RegisterWindowMessageW, UnhookWindowsHookEx, HHOOK, MSLLHOOKSTRUCT, SM_CXDRAG, SM_CYDRAG, WH_MOUSE_LL, WM_APP, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     KillTimer, PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos,
     TranslateMessage, CW_USEDEFAULT, EVENT_SYSTEM_MOVESIZEEND,
     EVENT_SYSTEM_MOVESIZESTART, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -1164,6 +1165,9 @@ unsafe extern "system" fn win_event_proc(
     });
 }
 
+static WM_TASKBAR_CREATED: LazyLock<u32> =
+    LazyLock::new(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
+
 unsafe extern "system" fn ctrl_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1269,6 +1273,11 @@ unsafe extern "system" fn ctrl_wnd_proc(
         }
         WM_DESTROY => {
             PostQuitMessage(0);
+            LRESULT(0)
+        }
+        m if m == *WM_TASKBAR_CREATED => {
+            // Fails harmlessly if the icon is still there (also broadcast on DPI changes).
+            let _ = add_tray_icon(hwnd);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1419,6 +1428,8 @@ pub fn run_application() -> Result<(), String> {
             VK_RIGHT.0 as u32,
         );
 
+        // Lets the broadcast through from non-elevated Explorer when we run as administrator.
+        let _ = ChangeWindowMessageFilterEx(hwnd_ctrl, *WM_TASKBAR_CREATED, MSGFLT_ALLOW, None);
         let _tray = TrayIcon::create(hwnd_ctrl)?;
 
         let hook = SetWinEventHook(
