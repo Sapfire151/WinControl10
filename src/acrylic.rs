@@ -3,11 +3,11 @@
 use crate::layout::RectI32;
 use std::ffi::c_void;
 use windows::core::{s, w};
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, GetStockObject, SetWindowRgn, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNA,
+    CreateWindowExW, DefWindowProcW, RegisterClassW, SetWindowPos, HTTRANSPARENT, WM_NCHITTEST, WNDCLASSW, ShowWindow, SWP_NOACTIVATE, SW_HIDE, SW_SHOWNA,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -25,13 +25,28 @@ struct CompositionAttrib {
     size: usize,
 }
 
+unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCHITTEST {
+        return LRESULT(HTTRANSPARENT as isize);
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
 /// Creates the (hidden) window and turns acrylic on. Falls back to a plain invisible window if unsupported.
 pub unsafe fn create() -> Result<HWND, String> {
     let hinst = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-    // STATIC is click-through (HTTRANSPARENT) and paints nothing, so no window class is needed.
+    // Black GDI paint has alpha 0, which DWM replaces with the acrylic backdrop.
+    let cls = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: hinst.into(),
+        hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+        lpszClassName: w!("WinControlAcrylic"),
+        ..Default::default()
+    };
+    RegisterClassW(&cls);
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-        w!("STATIC"),
+        w!("WinControlAcrylic"),
         w!(""),
         WS_POPUP,
         0,
@@ -49,7 +64,7 @@ pub unsafe fn create() -> Result<HWND, String> {
             type Set = unsafe extern "system" fn(HWND, *mut CompositionAttrib) -> i32;
             let f: Set = std::mem::transmute(f);
             // shortcut: 4 = ACCENT_ENABLE_ACRYLICBLURBEHIND, near-clear tint; revisit if blur looks washed out.
-            let mut p = AccentPolicy { state: 4, flags: 0, gradient_abgr: 0x01FF_FFFF, animation_id: 0 };
+            let mut p = AccentPolicy { state: 4, flags: 0, gradient_abgr: 0x0100_0000, animation_id: 0 };
             let mut a = CompositionAttrib {
                 attrib: 19, // WCA_ACCENT_POLICY
                 data: &mut p as *mut _ as *mut c_void,
