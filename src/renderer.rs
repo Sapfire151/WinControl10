@@ -619,7 +619,7 @@ pub fn paint_zone_overlay(
     }
     if let Some(z) = highlight {
         canvas.draw_round_rect(ring(&z), r + 1.0, None, Some((OVERLAY_ZONE_RING, 1.0)));
-        canvas.draw_round_rect(z, r, Some(pal.accent_tint()), Some((pal.accent, 2.0)));
+        canvas.draw_round_rect(z, r, None, Some((pal.accent, 2.0)));
         if show_all_zones {
             let name = hovered_zone.and_then(|i| layout.zones.get(i)).map(zone_name).unwrap_or_default();
             draw_drag_pill(&canvas, monitor, &pal, z.center().0, &name);

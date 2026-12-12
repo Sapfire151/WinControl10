@@ -62,11 +62,6 @@ impl Palette {
             }
         }
     }
-
-    /// The accent fill at 42 % alpha (active drag zone).
-    pub fn accent_tint(&self) -> u32 {
-        (self.accent & 0x00FF_FFFF) | 0x6B00_0000
-    }
 }
 
 /// Reads the current Windows app theme and accent.

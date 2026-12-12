@@ -1,3 +1,4 @@
+use crate::acrylic;
 use crate::anim::{self, Highlight};
 use crate::config::{
     config_file_path, load_or_create_config, parse_hotkey, save_config, AppConfig, AUTO_DRAG_LAYOUT,
@@ -159,6 +160,7 @@ struct AppState {
     config: AppConfig,
     hwnd_ctrl: HWND,
     hwnd_zone: HWND,
+    hwnd_blur: HWND,
     hwnd_picker: HWND,
     drag: Option<DragSession>,
     zone: Option<ZoneView>,
@@ -220,6 +222,7 @@ impl AppState {
     fn hide_zone_overlay(&mut self) {
         self.zone = None;
         anim::hide(self.hwnd_zone);
+        unsafe { acrylic::place(self.hwnd_blur, self.hwnd_zone, None, 0.0) };
     }
 
     fn close_all_overlays(&mut self) {
@@ -270,6 +273,11 @@ impl AppState {
                 z.hl.rect(),
                 z.show_all,
             );
+            let hl = z.hl.rect().map(|r| {
+                let wa = z.monitor.work_area;
+                RectI32::new(wa.left + r.left, wa.top + r.top, wa.left + r.right, wa.top + r.bottom)
+            });
+            unsafe { acrylic::place(self.hwnd_blur, self.hwnd_zone, hl, 8.0 * z.monitor.dpi_scale) };
         }
     }
 
@@ -1389,6 +1397,8 @@ pub fn run_application() -> Result<(), String> {
         )
         .map_err(|e| format!("CreateWindowExW zone failed: {e}"))?;
 
+        let hwnd_blur = acrylic::create()?;
+
         let hwnd_picker = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             w!("WinControlPicker"),
@@ -1448,6 +1458,7 @@ pub fn run_application() -> Result<(), String> {
                 config,
                 hwnd_ctrl,
                 hwnd_zone,
+                hwnd_blur,
                 hwnd_picker,
                 drag: None,
                 zone: None,
@@ -1486,6 +1497,7 @@ pub fn run_application() -> Result<(), String> {
             *cell.borrow_mut() = None;
         });
         let _ = DestroyWindow(hwnd_picker);
+        let _ = DestroyWindow(hwnd_blur);
         let _ = DestroyWindow(hwnd_zone);
         let _ = DestroyWindow(hwnd_ctrl);
         let _ = PCWSTR::null();

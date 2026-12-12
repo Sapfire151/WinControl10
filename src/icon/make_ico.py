@@ -9,12 +9,12 @@ def draw(n):
     e = n - m; r = n * 64 / 512
     im = Image.new("RGBA", (n * SS, n * SS), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     box = lambda x0, y0, x1, y1: [x0 * SS, y0 * SS, x1 * SS - 1, y1 * SS - 1]
-    d.rectangle(box(m, m, s, e), fill=color)
-    if r >= 1.5:  # round only the outer top-left corner
-        d.rectangle(box(m, m, s, e), fill=(0, 0, 0, 0))
-        d.rounded_rectangle(box(m, m, s, e), radius=r * SS, fill=color, corners=(True, False, False, False))
-    d.rectangle(box(s + g, m, e, s), fill=color)
-    d.rectangle(box(s + g, s + g, e, e), fill=color)
+    def blk(x0, y0, x1, y1, c):  # round only the outer corners (tl, tr, br, bl)
+        if r >= 1.5: d.rounded_rectangle(box(x0, y0, x1, y1), radius=r * SS, fill=color, corners=c)
+        else: d.rectangle(box(x0, y0, x1, y1), fill=color)
+    blk(m, m, s, e, (True, False, False, True))
+    blk(s + g, m, e, s, (False, True, False, False))
+    blk(s + g, s + g, e, e, (False, False, True, False))
     return im.resize((n, n), Image.LANCZOS)
 sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 imgs = [draw(n) for n in sizes]
